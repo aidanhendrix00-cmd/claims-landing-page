@@ -1048,6 +1048,8 @@
             <option value="name-desc" data-feat="claimsOps" hidden disabled>Account name (Z&ndash;A)</option>
           </select>
           <label style="font-size:12px;color:var(--slate);display:flex;align-items:center;gap:5px;"><input type="checkbox" id="accts-paid" onchange="setAcctsFilter('includePaid', this.checked)"> Include paid invoices</label>
+          <label data-feat="claimsOps" style="display:none;font-size:12px;color:var(--slate);align-items:center;gap:5px;" title="On: sub-customers / jobs roll up to their top-level QuickBooks customer, the way the QuickBooks / IES A/R aging reports them. Off: one row per sub-customer."><input type="checkbox" id="accts-rollup" checked onchange="setAcctsFilter('rollup', this.checked)"> Roll up to QuickBooks customer</label>
+          <button class="btn-small" data-feat="claimsOps" style="display:none;" onclick="exportAccountsCsv()" title="Download this list as CSV with invoices, unapplied payments, credit memos and the net balance per account - the columns a reconciliation against the QuickBooks / IES aging needs">Export CSV</button>
           <label class="accts-partial-lbl" data-feat="claimsOps" style="display:none;" title="Only accounts with at least one invoice in this status">Show <select class="search" id="accts-status" onchange="setAcctsFilter('status', this.value)" style="padding:7px 9px;width:auto;min-width:150px;"></select></label>
           <button class="btn-small" id="accts-sync-btn" onclick="pullFromAccounting()" title="Pull the latest invoices and customers from every connected QuickBooks / Intuit Enterprise Suite company">&#8635; Pull from QuickBooks / IES</button>
         </div>
@@ -1191,7 +1193,7 @@
 
     <!-- ===================== UNAPPLIED CREDITS VIEW (Revolve) ===================== -->
     <section class="view" id="view-credits">
-      <div class="topbar"><div><h1>Unapplied Payments &amp; Credit Memos</h1><p>Payments QuickBooks has received but not applied to an invoice, and credit memos that still carry a balance &#8212; money the customer has already been credited that is not reducing any invoice. Nothing here is netted against a balance: apply it in QuickBooks and the balance follows on the next sync. Refreshed hourly from every connected file.</p></div><div class="topbar-actions"><button class="btn-ghost" onclick="exportCredits()">Export CSV</button></div></div>
+      <div class="topbar"><div><h1>Unapplied Payments &amp; Credit Memos</h1><p>Payments QuickBooks has received but not applied to an invoice, and credit memos that still carry a balance &#8212; money the customer has already been credited that is not reducing any invoice. The Accounts tab nets these against each customer's open invoices (the way the QuickBooks / IES aging does); applying one in QuickBooks moves it from credit to paid on the next sync. Refreshed hourly from every connected file.</p></div><div class="topbar-actions"><button class="btn-ghost" onclick="exportCredits()">Export CSV</button></div></div>
       <div class="kpis" id="credits-kpis"></div>
       <div class="mtd-filters" data-scope-panel="credits"></div>
       <div class="collected-filter"><input class="search" style="width:240px;" id="credits-search" placeholder="Search customer or reference" oninput="renderCredits()"><select class="sort" id="credits-kind" onchange="renderCredits()"><option value="all">Payments and credit memos</option><option value="payment">Unapplied payments only</option><option value="credit_memo">Credit memos only</option></select><select class="sort" id="credits-file" onchange="renderCredits()"><option value="all">All QuickBooks files</option></select><select class="sort" id="credits-show" onchange="renderCredits()"><option value="all">All customers</option><option value="covers">Customer has an open balance</option><option value="noopen">Customer has nothing open</option><option value="baddebt">Customer has bad debt written off</option></select><select class="sort" id="credits-sort" onchange="renderCredits()"><option value="amount-desc">Amount (high to low)</option><option value="covers-desc">Covers the most open balance</option><option value="date-asc">Oldest first</option><option value="date-desc">Newest first</option><option value="name-asc">Customer A&ndash;Z</option></select></div>
@@ -2346,8 +2348,18 @@ const OFFICE_MANAGERS = { arizona: { name: "Maria Chen", email: "maria.chen@exam
   function claimsOps(){ return featOn('claimsOps'); }
   /* Revolve files invoices under the QuickBooks company file they came from
      (Greg asked for filters by file, not by billing-address city). */
-  function officeWord(){ return claimsOps() ? 'QuickBooks file' : (TENANT_DEPTS_CUSTOM ? 'City' : 'Office'); }
-  function officesWord(){ return claimsOps() ? 'QuickBooks files' : (TENANT_DEPTS_CUSTOM ? 'Cities' : 'Offices'); }
+  function officeWord(){ return claimsOps() ? 'IES file' : (TENANT_DEPTS_CUSTOM ? 'City' : 'Office'); }
+  function officesWord(){ return claimsOps() ? 'IES files' : (TENANT_DEPTS_CUSTOM ? 'Cities' : 'Offices'); }
+  // The connected IES / QuickBooks company files (from /api/me.files): the
+  // key each file's invoices are filed under and the file's own name, so the
+  // file filter lists "Total Apartment Solutions (Atlanta)" rather than just
+  // "Atlanta". Falls back to the office labels when the list is not there.
+  const FILE_LABELS = {};
+  function fileLabel(k){ return FILE_LABELS[k] || OFFICE_LABELS[k] || k; }
+  function applyFileList(me){
+    Object.keys(FILE_LABELS).forEach(function(k){ delete FILE_LABELS[k]; });
+    (me && Array.isArray(me.files) ? me.files : []).forEach(function(f){ if (f && f.key) FILE_LABELS[f.key] = FILE_LABELS[f.key] ? FILE_LABELS[f.key] + ' / ' + f.name : f.name; });
+  }
   // Elements marked data-feat="x" exist only with that pack; elements marked
   // data-feat-text carry their pack wording there and their standard wording
   // in the markup.
@@ -2943,6 +2955,8 @@ qbInit();
     applyFeatureFlags();
     if (window.__clmsReports && window.__clmsReports.refresh) window.__clmsReports.refresh();
     applyTenantConfig(data);
+    applyFileList(data);
+    try { rebuildOfficeUI(); } catch (e) {}
     showSenderBanner(false);
     state.currentUser = { email: data.email, role: data.role, office: data.office || null, fullName: data.fullName || null, companyName: data.companyName || null, demandTemplate: data.demandTemplate || null };
     // Demo-only controls: the time simulator and the local cadence trigger.
@@ -3334,7 +3348,8 @@ function rebuildOfficeUI(){
   var sel = document.getElementById('office-filter');
   if (sel){
     var cur = sel.value;
-    sel.innerHTML = '<option value="all">All Offices</option>' + OFFICE_LOCATIONS.map(function(k){ return '<option value="' + k + '">' + OFFICE_LABELS[k] + '</option>'; }).join('');
+    sel.innerHTML = '<option value="all">' + (claimsOps() ? 'All IES files' : 'All Offices') + '</option>' + OFFICE_LOCATIONS.map(function(k){ return '<option value="' + k + '">' + hEsc(claimsOps() ? fileLabel(k) : OFFICE_LABELS[k]) + '</option>'; }).join('');
+    var lbl = document.querySelector('#officeFilterBox .lbl'); if (lbl) lbl.textContent = claimsOps() ? 'Filter by IES file' : (TENANT_DEPTS_CUSTOM ? 'Filter by City' : 'Filter by Office Location');
     var ok = false;
     for (var i = 0; i < sel.options.length; i++){ if (sel.options[i].value === cur){ ok = true; break; } }
     sel.value = ok ? cur : 'all';
@@ -3545,6 +3560,9 @@ async function loadRealAccountsNow(){
         const inv = {
           id: a.id,
           name: a.name,
+          // Top-level QuickBooks customer when this one is a sub-customer / job
+          // (null for a top-level customer): the Accounts tab rolls up by it.
+          qboParent: a.qboParent || null,
           meta: a.meta || CATEGORY_LABELS[catKey],
           contact: a.contact || contactLabel,
           payer: payerKey,
@@ -3643,21 +3661,24 @@ async function loadRealAccountsNow(){
         const synced = !!a.externalId;
         const cap = synced ? +Number(a.paidAmount || 0).toFixed(2) : Infinity;
         // A payment dated after today is post-dated (a check or ACH entered
-        // with its future clearing date): it is not money received yet, so it
-        // stays off every list and total until that day, the invoice stays
-        // open, and no follow-up goes out while it is on file. A row with no
-        // date at all is never listed.
+        // with its future clearing date). The accounting system has already
+        // applied it, so the invoice carries the balance QuickBooks reports
+        // (closed when it is closed there - the A/R aging in both systems
+        // agrees) and the payment is listed under the day it is dated. The
+        // badge still says it is post-dated. A row with no date is never listed.
         const todayDay = localDay();
         let running = 0, postDatedTotal = 0, postDatedOn = null;
         rows.forEach(function(r){
           const amt = Number(r.amount || 0);
           if (!(amt > 0)) return;
-          if (synced && running + postDatedTotal + amt > cap + 0.005) return;
+          if (synced && running + amt > cap + 0.005) return;
           const rowDay = dayOf(r.deposited_on || r.created_at);
           if (!rowDay) return;
-          if (rowDay > todayDay) { postDatedTotal = +(postDatedTotal + amt).toFixed(2); if (!postDatedOn || rowDay < postDatedOn) postDatedOn = rowDay; return; }
+          const postDated = rowDay > todayDay;
+          if (postDated) { postDatedTotal = +(postDatedTotal + amt).toFixed(2); if (!postDatedOn || rowDay < postDatedOn) postDatedOn = rowDay; }
           running = +(running + amt).toFixed(2);
           paymentsLog.push({
+            postDated: postDated,
             id: 'p' + r.id,
             invoiceId: inv.id,
             invoiceName: inv.name,
@@ -3685,11 +3706,7 @@ async function loadRealAccountsNow(){
         // above (older records, or a balance the CRM reported in bulk) still
         // belongs in Collected, dated to the payment date it gave us.
         if (inv.amountPaid + 0.005 < running) inv.amountPaid = running;
-        if (postDatedTotal > 0.005) {
-          inv.postDatedAmount = postDatedTotal; inv.postDatedOn = postDatedOn;
-          inv.amountPaid = Math.max(0, +(inv.amountPaid - postDatedTotal).toFixed(2));
-          if (inv.jobStatus === 'paid' && inv.amountPaid + 0.005 < inv.amount) inv.jobStatus = 'in_ar';
-        }
+        if (postDatedTotal > 0.005) { inv.postDatedAmount = postDatedTotal; inv.postDatedOn = postDatedOn; }
         const unitemised = +(inv.amountPaid - running).toFixed(2);
         if (unitemised > 0.005) {
           paymentsLog.push({
@@ -4094,15 +4111,22 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
     const openBal = open.reduce(function(a, i){ return a + balanceDue(i); }, 0);
     let items = [];
     if (name === 'accounts') {
-      const groups = accountGroups(false).filter(function(g){ return g.openCount > 0; });
+      const allGroups = accountGroups(false);
+      const groups = allGroups.filter(function(g){ return g.openCount > 0; });
       const avgAge = groups.length ? Math.round(groups.reduce(function(a, g){ return a + g.avgAge; }, 0) / groups.length) : 0;
       const over60 = groups.filter(function(g){ return g.avgAge > 60; });
+      const openTot = groups.reduce(function(a, g){ return a + g.openTotal; }, 0);
       items = [
-        { label: 'Accounts with a balance', value: groups.length.toLocaleString(), sub: open.length.toLocaleString() + ' open invoices' },
-        { label: 'Open balance', value: money0(groups.reduce(function(a, g){ return a + g.openTotal; }, 0)), sub: 'across those accounts' },
+        { label: 'Accounts with a balance', value: groups.length.toLocaleString(), sub: open.length.toLocaleString() + ' open invoices' + (claimsOps() && acctRollup() ? ', rolled up to the QuickBooks customer' : '') },
+        { label: 'Open balance', value: money0(openTot), sub: 'open invoices across those accounts' },
         { label: 'Average account age', value: avgAge + 'd', sub: over60.length + ' account' + (over60.length === 1 ? '' : 's') + ' averaging 60+ days', cls: over60.length ? 'up' : '' }
       ];
-      if (claimsOps()) { const u = (state.unapplied || []); const t = u.reduce(function(a, x){ return a + Number(x.amount || 0); }, 0); items.push({ label: 'Unapplied payments & credit memos', value: money0(t), sub: u.filter(function(x){ return x.kind === 'payment'; }).length + ' payments, ' + u.filter(function(x){ return x.kind !== 'payment'; }).length + ' credit memos, not applied in QuickBooks', title: 'Money QuickBooks holds for customers that is not applied to any invoice' }); }
+      if (claimsOps()) {
+        const u = (state.unapplied || []).filter(creditInScope); const t = u.reduce(function(a, x){ return a + Number(x.amount || 0); }, 0);
+        const creditOnly = allGroups.filter(function(g){ return g.creditOnly; });
+        items.push({ label: 'Unapplied payments & credit memos', value: money0(t), sub: u.filter(function(x){ return x.kind === 'payment'; }).length + ' payments, ' + u.filter(function(x){ return x.kind !== 'payment'; }).length + ' credit memos, not applied in QuickBooks', title: 'Money QuickBooks holds for customers that is not applied to any invoice; netted against the balances below' });
+        items.push({ label: 'A/R net of credits', value: money0(openTot - t), sub: 'ties to the QuickBooks / IES A/R aging total' + (creditOnly.length ? ' - ' + creditOnly.length + ' customer' + (creditOnly.length === 1 ? '' : 's') + ' with a credit balance and nothing open' : ''), title: 'Open invoices less unapplied payments and credit memos, the same way the QuickBooks aging summary totals' });
+      }
       else { const pc = open.filter(isPartiallyPaid).length; items.push({ label: 'Partially paid', value: pc.toLocaleString(), sub: 'open invoices with a payment on them' }); }
     } else if (name === 'sheet') {
       const wk = weekRange();
@@ -4207,9 +4231,13 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
      ============================================================ */
   function creditsRows(){
     const groups = {}; accountGroups(true).forEach(function(g){ groups[g.key] = g; });
-    const inScope = function(u){ const g = groups[acctKey(u.customerName)]; if (!g) return true; return g.invoices.some(passesFilters); };
+    // The customer's open balance is read at the roll-up level the Accounts
+    // tab uses (top-level QuickBooks customer when rolled up), so a credit on
+    // one sub-customer is seen against its siblings' invoices.
+    const keyOf = function(u){ return acctKey(acctRollup() ? (u.parentName || u.customerName) : u.customerName); };
+    const inScope = function(u){ const g = groups[keyOf(u)]; if (!g || !g.invoices.length) return creditInScope(u); return g.invoices.some(passesFilters); };
     return (state.unapplied || []).filter(inScope).map(function(u){
-      const g = groups[acctKey(u.customerName)] || null;
+      const g = groups[keyOf(u)] || null;
       const openBal = g ? g.openTotal : 0;
       const covers = Math.min(Number(u.amount || 0), openBal);
       const bd = g ? g.invoices.filter(isBadDebt) : [];
@@ -4224,7 +4252,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
     const pays = rows.filter(function(r){ return r.kind === 'payment'; }), cms = rows.filter(function(r){ return r.kind !== 'payment'; });
     const payT = pays.reduce(function(a, r){ return a + Number(r.amount || 0); }, 0), cmT = cms.reduce(function(a, r){ return a + Number(r.amount || 0); }, 0);
     // "Covers" is per customer, not per item: two credits on one $500 balance clear $500, not $1,000.
-    const byCust = {}; rows.forEach(function(r){ const k = acctKey(r.customerName); const c = byCust[k] || (byCust[k] = { amt: 0, open: r.openBal, bad: r.writtenOff }); c.amt += Number(r.amount || 0); });
+    const byCust = {}; rows.forEach(function(r){ const k = acctKey(acctRollup() ? (r.parentName || r.customerName) : r.customerName); const c = byCust[k] || (byCust[k] = { amt: 0, open: r.openBal, bad: r.writtenOff }); c.amt += Number(r.amount || 0); });
     let coverable = 0, noOpen = 0, noOpenCust = 0, onBad = 0, onBadCust = 0;
     Object.keys(byCust).forEach(function(k){ const c = byCust[k]; coverable += Math.min(c.amt, c.open); if (c.open <= 0.005) { noOpen += c.amt; noOpenCust++; } if (c.bad > 0) { onBad += c.amt; onBadCust++; } });
     return [
@@ -4268,7 +4296,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
     const total = rows.reduce(function(a, r){ return a + Number(r.amount || 0); }, 0);
     if (!rows.length) { listEl.innerHTML = '<div class="empty">' + ((state.unapplied || []).length ? 'Nothing matches those filters.' : 'No unapplied payments or credit memos in QuickBooks right now. This list refreshes every hour from every connected file.') + '</div>'; return; }
     const pg = pageOf('credits', rows, [q, kind, file, show, sort, state.deptFilter, state.officeFilter].join('|'));
-    const perCust = {}; rows.forEach(function(r){ const k = acctKey(r.customerName); const c = perCust[k] || (perCust[k] = { amt: 0, open: r.openBal }); c.amt += Number(r.amount || 0); });
+    const perCust = {}; rows.forEach(function(r){ const k = acctKey(acctRollup() ? (r.parentName || r.customerName) : r.customerName); const c = perCust[k] || (perCust[k] = { amt: 0, open: r.openBal }); c.amt += Number(r.amount || 0); });
     const clear = Object.keys(perCust).reduce(function(a, k){ return a + Math.min(perCust[k].amt, perCust[k].open); }, 0);
     listEl.innerHTML = '<div class="aging-summary"><span><b>' + rows.length + '</b> item' + (rows.length === 1 ? '' : 's') + ' on <b>' + Object.keys(perCust).length + '</b> customer' + (Object.keys(perCust).length === 1 ? '' : 's') + '</span><span>Total <b>' + money2(total) + '</b></span><span>Payments <b>' + money2(rows.filter(function(r){ return r.kind === 'payment'; }).reduce(function(a, r){ return a + Number(r.amount || 0); }, 0)) + '</b></span><span>Credit memos <b>' + money2(rows.filter(function(r){ return r.kind !== 'payment'; }).reduce(function(a, r){ return a + Number(r.amount || 0); }, 0)) + '</b></span><span>Could clear <b>' + money2(clear) + '</b> of open balances</span></div>' +
       pagerHTML(pg, 'items', 'top') + '<div style="overflow-x:auto;"><table class="log"><thead><tr><th>Customer</th><th>QuickBooks file</th><th>Business</th><th>Type</th><th>Reference</th><th>Date</th><th>Age</th><th class="amt">Amount</th><th class="amt">Customer open balance</th><th class="amt">Could clear</th><th>Flags</th></tr></thead><tbody>' +
@@ -4277,7 +4305,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
           (r.openBal <= 0.005 ? '<span class="badge" style="background:#EEF1F4;color:#4A5561;border-color:#D9DEE3;" title="This customer has no open invoices: likely an overpayment or a refund">NOTHING OPEN</span>' : '') +
           (r.age !== null && r.age > 90 ? '<span class="badge stale">' + r.age + 'D UNAPPLIED</span>' : '');
         return '<tr>' +
-          '<td>' + (r.firstId ? acctLink(r.firstId, r.customerName) : hEsc(r.customerName)) + '</td>' +
+          '<td>' + (r.firstId ? acctLink(r.firstId, r.customerName) : hEsc(r.customerName)) + (r.parentName ? '<div style="font-size:11px;color:var(--slate-soft);">under ' + hEsc(r.parentName) + '</div>' : '') + '</td>' +
           '<td>' + hEsc(r.file || '—') + '</td>' +
           '<td>' + hEsc(r.departmentLabel || (r.group ? acctBizLabel(r.group) : '') || '—') + '</td>' +
           '<td>' + (r.kind === 'payment' ? 'Unapplied payment' : 'Credit memo') + '</td>' +
@@ -4457,11 +4485,14 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
      comma-separated list of keys. The same chip panel sits on every list and
      report tab, the sidebar drop-downs mirror it, and passesFilters() applies it. */
   var SCOPE_HIDE_OFFICES = false;   // managers/employees are already scoped to their office by the server
-  // Claims-operations pack (Revolve): there is no stand-alone city filter.
-  // Businesses are the filter; the cities each business works in appear as a
-  // sub-filter only once a business is picked, and the $ tabs chart by
-  // business with the cities shown when a bar is clicked.
-  function citySubfilter(){ return claimsOps() && TENANT_DEPTS_CUSTOM; }
+  // Claims-operations pack (Revolve): businesses and IES / QuickBooks files
+  // are two stand-alone filters (Greg: "filter by IES file"). Every connected
+  // file is listed by its own name whatever business is picked; the $ tabs
+  // chart by business with the files shown when a bar is clicked.
+  function citySubfilter(){ return false; }
+  // The $ tabs and the aging report still chart by business for that pack
+  // (files appear inside a business bar), independent of the filters.
+  function bizCharts(){ return claimsOps() && TENANT_DEPTS_CUSTOM; }
   function citiesForDepts(depts){
     const seen = {};
     state.invoices.forEach(function(inv){ if(!depts.length || depts.indexOf(inv.department) !== -1){ if(inv.officeLocation) seen[inv.officeLocation] = 1; } });
@@ -4507,7 +4538,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
   // data-scope-bars="1" marks tabs whose bar charts can also be clicked.
   function renderScopePanels(){
     const offices = scopeOffices(), depts = scopeDepts();
-    const cityWord = TENANT_DEPTS_CUSTOM ? 'cities' : 'offices', bizWord = TENANT_DEPTS_CUSTOM ? 'businesses' : 'departments';
+    const cityWord = claimsOps() ? 'IES / QuickBooks files' : (TENANT_DEPTS_CUSTOM ? 'cities' : 'offices'), bizWord = TENANT_DEPTS_CUSTOM ? 'businesses' : 'departments';
     const chip = function(key, label, on, fn){ return '<div class="chip multi' + (on ? ' active' : '') + '" data-key="' + hEsc(key) + '" onclick="' + fn + '(\'' + hEsc(key) + '\')" title="Click to ' + (on ? 'remove' : 'add') + '">' + hEsc(label) + '</div>'; };
     const sub = citySubfilter();
     if(sub) pruneCityScope();
@@ -4519,8 +4550,8 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
         if(subCities.length > 1) cityRow = '<div class="mtd-filter-group"><span class="wf-label">' + officesWord() + ' in ' + hEsc(depts.map(function(d){ return DEPARTMENT_LABELS[d] || d; }).join(', ')) + '</span><div class="chips" id="' + tab + '-city-chips">' +
           '<div class="chip' + (offices.length ? '' : ' active') + '" onclick="scopeClear(\'office\')">All</div>' + subCities.map(function(o){ return chip(o, OFFICE_LABELS[o] || o, offices.indexOf(o) !== -1, 'scopeToggleOffice'); }).join('') + '</div></div>';
       } else if(!SCOPE_HIDE_OFFICES){
-        cityRow = '<div class="mtd-filter-group"><span class="wf-label">' + officesWord() + '</span><div class="chips" id="' + tab + '-city-chips">' +
-          '<div class="chip' + (offices.length ? '' : ' active') + '" onclick="scopeClear(\'office\')">All</div>' + OFFICE_LOCATIONS.map(function(o){ return chip(o, OFFICE_LABELS[o] || o, offices.indexOf(o) !== -1, 'scopeToggleOffice'); }).join('') + '</div></div>';
+        cityRow = '<div class="mtd-filter-group"><span class="wf-label">' + officesWord() + (claimsOps() ? ' <span style="font-weight:400;color:var(--slate-soft);">(QuickBooks company files)</span>' : '') + '</span><div class="chips" id="' + tab + '-city-chips">' +
+          '<div class="chip' + (offices.length ? '' : ' active') + '" onclick="scopeClear(\'office\')">All</div>' + OFFICE_LOCATIONS.map(function(o){ return chip(o, claimsOps() ? fileLabel(o) : (OFFICE_LABELS[o] || o), offices.indexOf(o) !== -1, 'scopeToggleOffice'); }).join('') + '</div></div>';
       }
       const deptRow = '<div class="mtd-filter-group"><span class="wf-label">' + (TENANT_DEPTS_CUSTOM ? 'Businesses' : 'Departments') + '</span><div class="chips" id="' + tab + '-dept-chips">' +
         '<div class="chip' + (depts.length ? '' : ' active') + '" onclick="scopeClear(\'dept\')">All</div>' + Object.keys(DEPARTMENT_LABELS).map(function(d){ return chip(d, DEPARTMENT_LABELS[d] || d, depts.indexOf(d) !== -1, 'scopeToggleDept'); }).join('') + '</div></div>';
@@ -4528,7 +4559,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
         (sub ? ('Pick any number of businesses' + (bars ? ' (or click the bars)' : '') + (depts.length ? (subCities.length > 1 ? '; narrow to a ' + officeWord().toLowerCase() + ' with the row above. ' : '. ') : '; the ' + officesWord().toLowerCase() + ' a business works in appear once you pick one. ') + (bars ? 'The chart, the breakdown and the list below follow the selection' : 'Everything on this tab follows the selection') + ', and so does every other tab.')
              : ('Pick any number of ' + (SCOPE_HIDE_OFFICES ? bizWord : cityWord + ' and ' + bizWord) + (bars ? ' (or click the bars)' : '') + '. ' + (bars ? 'The charts, the breakdown and the list below follow the selection' : 'Everything on this tab follows the selection') + ', and so does every other tab.')) +
         ((offices.length || depts.length) ? ' <a href="#" onclick="scopeClearAll(); return false;">Show everything</a>' : '') + '</div>';
-      panel.innerHTML = (sub ? deptRow + cityRow : cityRow + deptRow) + hint;
+      panel.innerHTML = ((sub || claimsOps()) ? deptRow + cityRow : cityRow + deptRow) + hint;
     });
   }
   // The sidebar drop-downs show a single pick as before, or "N selected" when
@@ -4738,8 +4769,12 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
   // Collected, Escalations and the invoice drawer so nothing is missed.
   // A post-dated payment on file that covers the open balance: the invoice
   // stays open until the payment date, and nobody should be chasing it.
+  // A post-dated payment on file that covers what was open: QuickBooks already
+  // applied it, so the invoice carries its closed balance (the aging agrees in
+  // both systems); the badge says the money is dated ahead, and no follow-up
+  // goes out for an invoice whose open balance is covered by one.
   function paymentPending(inv){ return !!(inv && Number(inv.postDatedAmount || 0) > 0.005 && balanceDue(inv) <= Number(inv.postDatedAmount) + 0.005); }
-  function postDatedTitle(inv){ return 'A payment of $' + Number(inv.postDatedAmount).toLocaleString(undefined,{minimumFractionDigits:2}) + ' is entered in QuickBooks dated ' + fmtDate(inv.postDatedOn) + '. It counts as received on that day; until then the balance stays open and no follow-up goes out.'; }
+  function postDatedTitle(inv){ return 'A payment of $' + Number(inv.postDatedAmount).toLocaleString(undefined,{minimumFractionDigits:2}) + ' is entered in QuickBooks dated ' + fmtDate(inv.postDatedOn) + '. QuickBooks has applied it, so the balance here matches QuickBooks; it is listed under Collected on that day.'; }
   function escalationFlags(inv){
     const f = [];
     if (isSensitive(inv)) f.push({ cls: 'sensitive', text: 'SENSITIVE', title: sensitiveTitle(inv) });
@@ -5675,7 +5710,7 @@ function todoRowHTML(item, num, priority){
     window.__ageTip = { show: show, hide: hide };
   })();
   const AGING_GROUPS = { city: 1, business: 1, both: 1 };
-  function agingGroupMode(){ const dflt = citySubfilter() ? 'business' : 'city'; let m = dflt; try { m = localStorage.getItem('clms_aging_group') || dflt; } catch (e) {} return AGING_GROUPS[m] ? m : dflt; }
+  function agingGroupMode(){ const dflt = bizCharts() ? 'business' : 'city'; let m = dflt; try { m = localStorage.getItem('clms_aging_group') || dflt; } catch (e) {} return AGING_GROUPS[m] ? m : dflt; }
   function setAgingGroup(m){ try { localStorage.setItem('clms_aging_group', AGING_GROUPS[m] ? m : 'city'); } catch (e) {} renderReport(); }
   function agingBucketClass(days){ return days <= 30 ? 'b1' : (days <= 60 ? 'b2' : 'b3'); }
   let agingSort = 'age';
@@ -5738,6 +5773,7 @@ function todoRowHTML(item, num, priority){
     const listOwed = agingShow !== 'all' ? listRows.reduce((s,i) => s + balanceDue(i), 0) : totalOwed;
     summaryEl.innerHTML = `<span><b>${listRows.length}</b> ${agingShow === 'partial' ? 'partially paid account' : (agingShow !== 'all' ? (STATUS_SHOW_LABELS[agingShow] || '').replace(/\s*\(.*$/, '').toLowerCase() + ' account' : 'account')}${listRows.length===1?'':'s'} with a balance</span>` +
       `<span>Total owed <b>${money2(listOwed)}</b></span>` +
+      (claimsOps() && agingShow === 'all' ? (function(){ const cr = (state.unapplied || []).filter(creditInScope); const t = cr.reduce(function(a, u){ return a + Number(u.amount || 0); }, 0); return t > 0.005 ? `<span title="Unapplied payments and credit memos QuickBooks holds for these customers; the QuickBooks / IES A/R aging nets them, so this is the figure that ties to it">Less unapplied credits <b>${money2(t)}</b> = A/R net <b>${money2(listOwed - t)}</b></span>` : ''; })() : '') +
       `<span>Average age <b>${avgAge}</b> days</span>` +
       (partialCount && agingShow !== 'partial' ? `<span><b>${partialCount}</b> partially paid</span>` : '') +
       (claimsOps() ? `<span style="margin-left:auto;">Show <select onchange="setAgingShow(this.value)">` + statusShowOptionsHTML(agingShow, 'All open balances') + `</select></span>` : '') +
@@ -5975,7 +6011,7 @@ function todoRowHTML(item, num, priority){
     document.getElementById('mtd-kpis').innerHTML = `
       <div class="kpi"><div class="label">Invoiced &mdash; ${monthLabel()}</div><div class="value">$${total.toLocaleString(undefined,{maximumFractionDigits:0})}</div><div class="sub">${records.length} invoice${records.length===1?'':'s'} dated this month \u00b7 ${hEsc(selectionNote)}</div></div>
       <div class="kpi"><div class="label">Data Sources</div><div class="value" style="font-size:15px;">${hEsc(dataSourcesLabel())}</div><div class="sub">${dataSourcesLive() ? 'Synced automatically, no manual entry' : 'Not connected yet'}</div></div>
-      ${citySubfilter()
+      ${bizCharts()
         ? `<div class="kpi"><div class="label">Businesses Reporting</div><div class="value">${mtdDeptKeys().filter(d => records.some(r => r.department === d)).length}/${mtdDeptKeys().length}</div><div class="sub">${OFFICE_LOCATIONS.filter(o => records.some(r => r.officeLocation === o)).length} cit${OFFICE_LOCATIONS.filter(o => records.some(r => r.officeLocation === o)).length === 1 ? 'y' : 'ies'} with invoices</div></div>`
         : `<div class="kpi"><div class="label">${officesWord()} Reporting</div><div class="value">${OFFICE_LOCATIONS.filter(o => records.some(r => r.officeLocation === o)).length}/${OFFICE_LOCATIONS.length}</div><div class="sub">${mtdDeptKeys().filter(d => records.some(r => r.department === d)).length}/${mtdDeptKeys().length} ${TENANT_DEPTS_CUSTOM ? 'businesses' : 'departments'} with invoices</div></div>`}
     `;
@@ -5983,15 +6019,15 @@ function todoRowHTML(item, num, priority){
     // Clicking a bar selects that city or business (click again to unselect;
     // any number can be selected). The breakdown box shows the bar just
     // clicked, and the list at the bottom shows every matching invoice by month.
-    const cityCard = document.getElementById('mtd-city-card'); if(cityCard) cityCard.style.display = citySubfilter() ? 'none' : '';
-    if(!citySubfilter()) renderOfficeChart('mtd-chart', 'mtd-legend', 'mtd-drilldown', 'mtd-drill-title', officeRecords, function(office){ mtdToggleOffice(office); }, mtdSelectedOffices);
+    const cityCard = document.getElementById('mtd-city-card'); if(cityCard) cityCard.style.display = bizCharts() ? 'none' : '';
+    if(!bizCharts()) renderOfficeChart('mtd-chart', 'mtd-legend', 'mtd-drilldown', 'mtd-drill-title', officeRecords, function(office){ mtdToggleOffice(office); }, mtdSelectedOffices);
     else { const lg = document.getElementById('mtd-legend'); if(lg) lg.innerHTML = citiesForDepts(mtdSelectedDepts).map(function(o){ return '<div class="legend-item"><span class="legend-swatch" style="background:' + cityColor(o) + ';"></span><span>' + hEsc(OFFICE_LABELS[o] || o) + '</span></div>'; }).join('') || '<div class="empty" style="padding:8px;">Pick a business to see its cities.</div>'; }
     const deptGrouped = renderDeptChart('mtd-dept-chart', deptRecords, function(dept){ mtdToggleDept(dept); }, mtdSelectedDepts);
     const grouped = groupByOfficeDept(officeRecords);
-    if(!citySubfilter() && mtdLast && mtdLast.kind === 'office' && mtdSelectedOffices.indexOf(mtdLast.key) !== -1 && grouped[mtdLast.key]) showOfficeDrilldown('mtd-drilldown', 'mtd-drill-title', mtdLast.key, grouped[mtdLast.key]);
+    if(!bizCharts() && mtdLast && mtdLast.kind === 'office' && mtdSelectedOffices.indexOf(mtdLast.key) !== -1 && grouped[mtdLast.key]) showOfficeDrilldown('mtd-drilldown', 'mtd-drill-title', mtdLast.key, grouped[mtdLast.key]);
     else if(mtdLast && mtdLast.kind === 'dept' && mtdSelectedDepts.indexOf(mtdLast.key) !== -1 && deptGrouped && deptGrouped[mtdLast.key]) showDeptDrilldown('mtd-drilldown', 'mtd-drill-title', mtdLast.key, deptGrouped[mtdLast.key]);
-    else if(citySubfilter() && mtdSelectedDepts.length === 1 && deptGrouped && deptGrouped[mtdSelectedDepts[0]]) showDeptDrilldown('mtd-drilldown', 'mtd-drill-title', mtdSelectedDepts[0], deptGrouped[mtdSelectedDepts[0]]);
-    else { document.getElementById('mtd-drill-title').textContent = citySubfilter() ? 'Click a business bar to see its cities' : 'Click a bar for a breakdown'; document.getElementById('mtd-drilldown').innerHTML = ''; }
+    else if(bizCharts() && mtdSelectedDepts.length === 1 && deptGrouped && deptGrouped[mtdSelectedDepts[0]]) showDeptDrilldown('mtd-drilldown', 'mtd-drill-title', mtdSelectedDepts[0], deptGrouped[mtdSelectedDepts[0]]);
+    else { document.getElementById('mtd-drill-title').textContent = bizCharts() ? 'Click a business bar to see its cities' : 'Click a bar for a breakdown'; document.getElementById('mtd-drilldown').innerHTML = ''; }
     renderMtdOfficeList(start, end);
     const navCount = document.getElementById('nav-count-mtd');
     if(navCount) navCount.textContent = monthInvoices.length;
@@ -6081,7 +6117,7 @@ function todoRowHTML(item, num, priority){
     const nav = document.getElementById('nav-count-baddebt'); if(nav) nav.textContent = state.invoices.filter(isBadDebt).length || '';
     if(!rows.length){ listEl.innerHTML = '<div class="empty">No invoices have been written off as bad debt' + (q ? ' matching "' + hEsc(q) + '"' : '') + '.</div>'; return; }
     const pg = pageOf('baddebt', rows, [q, sort, state.deptFilter, state.officeFilter].join('|'));
-    const showCity = !citySubfilter();
+    const showCity = !bizCharts();
     listEl.innerHTML = pagerHTML(pg, 'invoices', 'top') + '<table class="log bd-table"><thead><tr><th>Customer</th><th>Invoice #</th><th>Business</th>' + (showCity ? '<th>' + officeWord() + '</th>' : '') + '<th>Invoice date</th><th>Written off</th><th class="amt">Invoiced</th><th class="amt">Paid before write-off</th><th class="amt">Written off</th><th class="amt">Balance left</th></tr></thead><tbody>' +
       pg.rows.map(function(inv){
         const paidCash = Math.max(0, Number(inv.amountPaid || 0) - Number(inv.creditAmount || 0));
@@ -6114,7 +6150,7 @@ function todoRowHTML(item, num, priority){
       <div class="kpi"><div class="label">${officesWord()} Reporting</div><div class="value">${OFFICE_LOCATIONS.filter(o => records.some(r => r.officeLocation === o)).length}/${OFFICE_LOCATIONS.length}</div><div class="sub">${Object.keys(DEPARTMENT_LABELS).filter(d => records.some(r => r.department === d)).length}/${Object.keys(DEPARTMENT_LABELS).length} ${TENANT_DEPTS_CUSTOM ? 'businesses' : 'departments'} with payments</div></div>
     `;
     const cct = document.getElementById('collected-chart-title');
-    if(citySubfilter()){
+    if(bizCharts()){
       const selectedDepts = scopeDepts();
       if(cct) cct.textContent = 'By Business' + (selectedOffices.length ? ' \u2014 ' + selectedOffices.map(o => OFFICE_LABELS[o] || o).join(', ') : '');
       const bizRecords = monthPayments.filter(officeMatches).map(toRecord);
@@ -6753,13 +6789,16 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
   function fromAccountsName(by){ return String(by || '').replace(/\s*\(Accounts tab\)\s*$/, ''); }
   function acctKey(name){ return String(name || '').trim().toLowerCase().replace(/\s+/g, ' '); }
   function acctsFilters(){ return state.acctsFilters || (state.acctsFilters = { search: '', sort: 'open-desc', includePaid: false }); }
-  function setAcctsFilter(k, v){ const f = acctsFilters(); f[k] = (k === 'includePaid' || k === 'partialOnly') ? !!v : String(v == null ? '' : v); if (k === 'status') f.partialOnly = false; saveState(); renderAccountsTab(); }
+  function setAcctsFilter(k, v){ const f = acctsFilters(); f[k] = (k === 'includePaid' || k === 'partialOnly' || k === 'rollup') ? !!v : String(v == null ? '' : v); if (k === 'status') f.partialOnly = false; saveState(); renderAccountsTab(); renderTabKpis('accounts'); }
   function invBalance(inv){ return Math.max(0, +(Number(inv.amount || 0) - Number(inv.amountPaid || 0)).toFixed(2)); }
   /* ---- Unapplied payments and credit memos (QuickBooks) ----
      Money QuickBooks already holds for a customer that is not applied to any
-     invoice. Never netted against the balances (QuickBooks' own aging does
-     not net it either); shown beside them so the team knows an open balance
-     may already be covered and can apply it in QuickBooks. */
+     invoice. QuickBooks' own A/R aging nets it against the customer's open
+     invoices (a customer with only a credit shows a negative balance), so the
+     Accounts tab does the same: the balance shown is open invoices less
+     unapplied payments and credit memos, with the parts spelled out, and the
+     total ties to the QuickBooks aging. Applying the credit in QuickBooks
+     moves it from "credit" to "paid" without changing the net. */
   let __unappliedIdx = null, __unappliedSrc = null;
   function unappliedFor(name){
     const k = acctKey(name); if(!k) return [];
@@ -6770,11 +6809,30 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     }
     return __unappliedIdx[k] || [];
   }
+  // Credits by the roll-up key the Accounts tab groups on (the top-level
+  // QuickBooks customer when sub-customers are rolled up), limited to the
+  // IES / QuickBooks files and businesses the dashboard is scoped to.
+  let __unappliedGrpIdx = null, __unappliedGrpSrc = null, __unappliedGrpMode = null;
+  function unappliedGroupIndex(){
+    const src = state.unapplied || [], mode = acctRollup() ? 'parent' : 'flat';
+    if (__unappliedGrpSrc !== src || __unappliedGrpMode !== mode) {
+      __unappliedGrpIdx = {}; __unappliedGrpSrc = src; __unappliedGrpMode = mode;
+      src.forEach(function(u){ const kk = acctKey(mode === 'parent' ? (u.parentName || u.customerName) : u.customerName); if (kk) (__unappliedGrpIdx[kk] = __unappliedGrpIdx[kk] || []).push(u); });
+    }
+    return __unappliedGrpIdx;
+  }
+  function creditInScope(u){
+    const offices = scopeOffices(), depts = scopeDepts();
+    if (offices.length && u.office && offices.indexOf(u.office) === -1) return false;
+    if (depts.length && u.department && depts.indexOf(u.department) === -1) return false;
+    return true;
+  }
+  function unappliedForGroupKey(key){ return (unappliedGroupIndex()[key] || []).filter(creditInScope); }
   // Compact forms for invoice cards, table cells and drawers (Revolve only).
   function unappliedBadgeHTML(inv){
     if (!claimsOps() || !inv) return '';
     const u = unappliedSummary(inv.customerName || inv.name); if (!u) return '';
-    const t = ' in QuickBooks for this customer, not applied to any invoice; not netted against the balance';
+    const t = ' in QuickBooks for this customer, not applied to any invoice; netted against the account balance on the Accounts tab';
     return (u.pays ? '<span class="badge unapplied" title="' + u.pays + ' unapplied payment' + (u.pays === 1 ? '' : 's') + t + '">UNAPPLIED PAYMENTS: $' + u.payTotal.toLocaleString(undefined,{minimumFractionDigits:2}) + '</span>' : '') +
            (u.cms ? '<span class="badge creditmemo" title="' + u.cms + ' open credit memo' + (u.cms === 1 ? '' : 's') + t + '">CREDIT MEMOS: $' + u.cmTotal.toLocaleString(undefined,{minimumFractionDigits:2}) + '</span>' : '');
   }
@@ -6789,40 +6847,55 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
   // The heading over a customer's unapplied money names what it is: a credit
   // memo is never called an unapplied payment.
   function unappliedHeadLabel(u){ return u.pays && u.cms ? 'Unapplied payments & credit memos' : (u.cms ? 'Credit memos (unapplied)' : 'Unapplied payments'); }
-  function unappliedSummary(name){
-    const rows = unappliedFor(name); if(!rows.length) return null;
+  function unappliedSummaryOf(rows){
+    if(!rows.length) return null;
     const payRows = rows.filter(function(u){ return u.kind === 'payment'; }), cmRows = rows.filter(function(u){ return u.kind !== 'payment'; });
     const pays = payRows.length, cms = cmRows.length;
     const parts = []; if(pays) parts.push(pays + ' unapplied payment' + (pays === 1 ? '' : 's')); if(cms) parts.push(cms + ' credit memo' + (cms === 1 ? '' : 's'));
     return { rows: rows, total: unappliedTotal(rows), label: parts.join(', '), pays: pays, cms: cms, payTotal: unappliedTotal(payRows), cmTotal: unappliedTotal(cmRows) };
   }
+  function unappliedSummary(name){ return unappliedSummaryOf(unappliedFor(name)); }
+  function unappliedGroupSummary(g){ return g ? unappliedSummaryOf(g.credits || []) : null; }
   function unappliedRowHTML(u){
-    return '<div class="unapplied-row"><span>' + (u.kind === 'payment' ? 'Payment' : 'Credit memo') + (u.reference ? ' #' + hEsc(u.reference) : '') + (u.date ? ' \u00b7 ' + fmtDate(u.date) : '') + (u.file ? ' \u00b7 ' + hEsc(u.file) : '') + '</span><b>$' + Number(u.amount).toLocaleString(undefined,{minimumFractionDigits:2}) + '</b></div>';
+    return '<div class="unapplied-row"><span>' + (u.kind === 'payment' ? 'Payment' : 'Credit memo') + (u.reference ? ' #' + hEsc(u.reference) : '') + (u.date ? ' · ' + fmtDate(u.date) : '') + (u.parentName && u.customerName ? ' · ' + hEsc(u.customerName) : '') + (u.file ? ' · ' + hEsc(u.file) : '') + '</span><b>$' + Number(u.amount).toLocaleString(undefined,{minimumFractionDigits:2}) + '</b></div>';
   }
-  function unappliedListHTML(name, opts){
-    const rows = unappliedFor(name); if(!rows.length) return '';
+  function unappliedListHTMLOf(rows, opts){
+    if(!rows.length) return '';
     const o = opts || {}; const max = o.max || rows.length; const compact = !!o.compact;
-    const u = unappliedSummary(name);
-    const sub = [u.pays ? 'Payments $' + u.payTotal.toLocaleString(undefined,{minimumFractionDigits:2}) : '', u.cms ? 'Credit memos $' + u.cmTotal.toLocaleString(undefined,{minimumFractionDigits:2}) : ''].filter(Boolean).join(' \u00b7 ');
+    const u = unappliedSummaryOf(rows);
+    const sub = [u.pays ? 'Payments $' + u.payTotal.toLocaleString(undefined,{minimumFractionDigits:2}) : '', u.cms ? 'Credit memos $' + u.cmTotal.toLocaleString(undefined,{minimumFractionDigits:2}) : ''].filter(Boolean).join(' · ');
     return '<div class="unapplied-box' + (compact ? ' compact' : '') + '"><div class="unapplied-head">' + unappliedHeadLabel(u) + ' in QuickBooks <span>$' + u.total.toLocaleString(undefined,{minimumFractionDigits:2}) + '</span></div>' +
       (sub ? '<div class="unapplied-split">' + sub + '</div>' : '') +
       rows.slice(0, max).map(unappliedRowHTML).join('') +
       (rows.length > max ? '<div class="unapplied-note">+ ' + (rows.length - max) + ' more under Account History.</div>' : '') +
-      (compact ? '' : '<div class="unapplied-note">Not netted against the balances above. Apply it to an invoice in QuickBooks and the balance here updates on the next sync.</div>') + '</div>';
+      (compact ? '' : '<div class="unapplied-note">Netted against the open invoices above (the balance ties to the QuickBooks A/R aging). Apply it to an invoice in QuickBooks and it moves from credit to paid on the next sync.</div>') + '</div>';
   }
+  function unappliedListHTML(name, opts){ return unappliedListHTMLOf(unappliedFor(name), opts); }
   function unappliedCardBoxHTML(inv){
     if (!claimsOps() || !inv) return '';
     return unappliedListHTML(inv.customerName || inv.name, { compact: true, max: 5 });
   }
-  // Groups every invoice (optionally including paid ones) by customer name.
+  // Sub-customers roll up to their top-level QuickBooks customer on the
+  // Accounts tab (the way the QuickBooks A/R aging reports them) unless the
+  // team switches the toggle off to see each job on its own row.
+  function acctRollup(){ if(!claimsOps()) return false; const f = acctsFilters(); return f.rollup !== false; }
+  function acctGroupName(inv){ return (acctRollup() && inv.qboParent) ? inv.qboParent : inv.name; }
+  function newAcctGroup(k, name){ return { key: k, name: name, invoices: [], subs: {}, openCount: 0, openTotal: 0, invoiced: 0, biz: {}, cities: {}, lastContact: '', contact: '', contactEmail: '', ageSum: 0, ageN: 0, escalated: 0, dnc: 0, newest: '', oldest: '', credits: [], creditTotal: 0, netTotal: 0, creditOnly: false }; }
+  // Groups every invoice (optionally including paid ones) by account - the
+  // customer name, or the top-level QuickBooks customer when rolled up - and
+  // attaches the customer's unapplied payments and credit memos. A customer
+  // QuickBooks holds a credit for with nothing open is still an account here
+  // (a credit balance), so the list and its total tie to the QuickBooks aging.
   function accountGroups(allInvoices){
     const f = acctsFilters();
     const groups = {};
     state.invoices.forEach(function(inv){
       if(!allInvoices && !passesFilters(inv)) return;
-      const k = acctKey(inv.name); if(!k) return;
-      const g = groups[k] || (groups[k] = { key: k, name: inv.name, invoices: [], openCount: 0, openTotal: 0, invoiced: 0, biz: {}, cities: {}, lastContact: '', contact: '', contactEmail: '', ageSum: 0, ageN: 0, escalated: 0, dnc: 0, newest: '', oldest: '' });
+      const gname = acctGroupName(inv);
+      const k = acctKey(gname); if(!k) return;
+      const g = groups[k] || (groups[k] = newAcctGroup(k, gname));
       g.invoices.push(inv);
+      if(acctKey(inv.name) !== k) g.subs[inv.name] = 1;
       g.invoiced += Number(inv.amount || 0);
       const d = inv.invoiceDate ? String(inv.invoiceDate) : '';
       if(d && (!g.newest || d > g.newest)) g.newest = d;
@@ -6837,9 +6910,42 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
       if(isSensitive(inv)) g.sensitive = (g.sensitive || 0) + 1;
       if(isBadDebt(inv)) g.badDebt = (g.badDebt || 0) + 1;
     });
-    return Object.keys(groups).map(function(k){ const g = groups[k]; g.avgAge = g.ageN ? Math.round(g.ageSum / g.ageN) : 0; g.count = g.invoices.length; return g; });
+    if(claimsOps()){
+      const idx = unappliedGroupIndex();
+      Object.keys(idx).forEach(function(k){
+        const rows = allInvoices ? idx[k] : idx[k].filter(creditInScope);
+        if(!rows.length) return;
+        let g = groups[k];
+        if(!g){
+          const first = rows[0];
+          g = groups[k] = newAcctGroup(k, (acctRollup() && first.parentName) || first.customerName);
+          g.creditOnly = true;
+          rows.forEach(function(u){ if(u.parentName && acctKey(u.customerName) !== k) g.subs[u.customerName] = 1; if(u.departmentLabel) g.biz[u.departmentLabel] = 1; if(u.office) g.cities[OFFICE_LABELS[u.office] || u.file || u.office] = 1; });
+        }
+        g.credits = rows;
+        g.creditTotal = +unappliedTotal(rows).toFixed(2);
+      });
+    }
+    return Object.keys(groups).map(function(k){ const g = groups[k]; g.avgAge = g.ageN ? Math.round(g.ageSum / g.ageN) : 0; g.count = g.invoices.length; g.openTotal = +g.openTotal.toFixed(2); g.netTotal = +(g.openTotal - g.creditTotal).toFixed(2); g.subCount = Object.keys(g.subs).length; return g; });
   }
   function acctBizLabel(g){ const b = Object.keys(g.biz).filter(Boolean).sort(); return b.length <= 2 ? b.join(', ') : (b.length + ' businesses'); }
+  function acctSubsLabel(g, max){ const s = Object.keys(g.subs || {}).sort(nameCompare); if(!s.length) return ''; max = max || 3; return s.slice(0, max).join(', ') + (s.length > max ? ' + ' + (s.length - max) + ' more' : ''); }
+  // The balance of an account the way QuickBooks reports it: open invoices
+  // less unapplied payments and credit memos. Negative = a credit balance.
+  function acctBalance(g){ return claimsOps() ? g.netTotal : g.openTotal; }
+  function moneySigned(n){ n = Number(n || 0); return (n < 0 ? '−$' : '$') + Math.abs(n).toLocaleString(undefined,{minimumFractionDigits:2}); }
+  function acctBalanceCellHTML(g){
+    const u = claimsOps() ? unappliedGroupSummary(g) : null;
+    const net = acctBalance(g);
+    let html = '<span' + (net < -0.005 ? ' style="color:#9A3F00;"' : '') + '>' + moneySigned(net) + '</span>';
+    if(u){
+      html += '<div class="acct-sub" style="white-space:nowrap;">Invoices $' + g.openTotal.toLocaleString(undefined,{minimumFractionDigits:2}) + '</div>' +
+        (u.pays ? '<div class="unapplied-tag" title="' + u.pays + ' unapplied payment' + (u.pays === 1 ? '' : 's') + ' in QuickBooks, netted here the way the QuickBooks aging nets it">Unapplied payments −$' + u.payTotal.toLocaleString(undefined,{minimumFractionDigits:2}) + '</div>' : '') +
+        (u.cms ? '<div class="unapplied-tag" title="' + u.cms + ' open credit memo' + (u.cms === 1 ? '' : 's') + ' in QuickBooks, netted here the way the QuickBooks aging nets it">Credit memos −$' + u.cmTotal.toLocaleString(undefined,{minimumFractionDigits:2}) + '</div>' : '') +
+        (net < -0.005 ? '<div><span class="badge unapplied" style="margin-top:3px;" title="QuickBooks holds more credit for this customer than it has open invoices">CREDIT BALANCE</span></div>' : '');
+    }
+    return html;
+  }
   function renderAccountsTab(){
     const wrap = document.getElementById('accounts-wrap'); if(!wrap) return;
     renderQuickStatus('accounts');
@@ -6849,27 +6955,28 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     const sb = document.getElementById('accts-search'); if(sb && document.activeElement !== sb && sb.value !== f.search) sb.value = f.search;
     const ss = document.getElementById('accts-sort'); if(ss && ss.value !== f.sort) ss.value = f.sort;
     const sp = document.getElementById('accts-paid'); if(sp) sp.checked = !!f.includePaid;
+    const sr = document.getElementById('accts-rollup'); if(sr) sr.checked = acctRollup();
     const sst = document.getElementById('accts-status'); if(sst){ const cur = statusShowValue(f.partialOnly ? 'partial' : f.status); sst.innerHTML = statusShowOptionsHTML(cur, 'All accounts'); sst.value = cur; }
     const hasQb = (state.realIntegrations || []).some(function(i){ return i.status === 'connected' && /quickbooks|intuit/i.test(String(i.provider || '')); });
     const syncBtn = document.getElementById('accts-sync-btn');
     if(syncBtn) syncBtn.style.display = (state.currentUser && state.currentUser.role === 'admin') ? '' : 'none';
     const hint = document.getElementById('accts-hint');
     if(hint) hint.textContent = state.currentUser
-      ? (hasQb ? 'Invoices and customers sync automatically from your connected QuickBooks / Intuit Enterprise Suite companies; use Pull to fetch the latest right now.' : 'Connect QuickBooks or Intuit Enterprise Suite on the Integrations tab and every invoice and customer will appear here automatically.')
+      ? (hasQb ? (claimsOps() ? 'Balances are open invoices less unapplied payments and credit memos, rolled up to the QuickBooks customer' + (acctRollup() ? '' : ' (roll-up off: one row per sub-customer)') + ' - the same way the QuickBooks / IES A/R aging reports them. Credits refresh hourly, invoices continuously.' : 'Invoices and customers sync automatically from your connected QuickBooks / Intuit Enterprise Suite companies; use Pull to fetch the latest right now.') : 'Connect QuickBooks or Intuit Enterprise Suite on the Integrations tab and every invoice and customer will appear here automatically.')
       : 'Demo workspace — accounts are grouped from the sample invoices.';
     let groups = accountGroups(false);
     const acctStatus = statusShowValue(f.partialOnly ? 'partial' : f.status);
-    if(!f.includePaid && acctStatus !== 'baddebt' && acctStatus !== 'creditmemo' && acctStatus !== 'unapplied') groups = groups.filter(function(g){ return g.openCount > 0; });
-    if(acctStatus !== 'all' && claimsOps()) groups = groups.filter(function(g){ return g.invoices.some(function(inv){ return statusShowMatches(inv, acctStatus); }); });
+    if(!f.includePaid && acctStatus !== 'baddebt' && acctStatus !== 'creditmemo' && acctStatus !== 'unapplied') groups = groups.filter(function(g){ return g.openCount > 0 || (claimsOps() && g.creditTotal > 0.005); });
+    if(acctStatus !== 'all' && claimsOps()) groups = groups.filter(function(g){ return g.invoices.some(function(inv){ return statusShowMatches(inv, acctStatus); }) || (acctStatus === 'unapplied' && (g.credits || []).some(function(u){ return u.kind === 'payment'; })) || (acctStatus === 'creditmemo' && (g.credits || []).some(function(u){ return u.kind !== 'payment'; })); });
     const q = f.search.trim().toLowerCase();
-    if(q) groups = groups.filter(function(g){ return g.name.toLowerCase().indexOf(q) !== -1 || Object.keys(g.biz).join(' ').toLowerCase().indexOf(q) !== -1 || String(g.contact || '').toLowerCase().indexOf(q) !== -1; });
+    if(q) groups = groups.filter(function(g){ return g.name.toLowerCase().indexOf(q) !== -1 || Object.keys(g.subs).join(' ').toLowerCase().indexOf(q) !== -1 || Object.keys(g.biz).join(' ').toLowerCase().indexOf(q) !== -1 || String(g.contact || '').toLowerCase().indexOf(q) !== -1; });
     const byName = function(a, b){ return nameCompare(a.name, b.name); };
     const cnt = function(g){ return f.includePaid ? g.count : g.openCount; };
     // Accounts with no date / no contact sort last in both directions.
     const dateCmp = function(a, b, newestFirst, key){ const da = a[key] || '', db = b[key] || ''; if(!da && !db) return 0; if(!da) return 1; if(!db) return -1; return newestFirst ? db.localeCompare(da) : da.localeCompare(db); };
     const sorters = {
-      'open-desc': function(a, b){ return b.openTotal - a.openTotal || byName(a, b); },
-      'open-asc': function(a, b){ return a.openTotal - b.openTotal || byName(a, b); },
+      'open-desc': function(a, b){ return acctBalance(b) - acctBalance(a) || byName(a, b); },
+      'open-asc': function(a, b){ return acctBalance(a) - acctBalance(b) || byName(a, b); },
       'count-desc': function(a, b){ return cnt(b) - cnt(a) || byName(a, b); },
       'count-asc': function(a, b){ return cnt(a) - cnt(b) || byName(a, b); },
       'age-desc': function(a, b){ return b.avgAge - a.avgAge || byName(a, b); },
@@ -6882,29 +6989,53 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
       'name-desc': function(a, b){ return byName(b, a); }
     };
     groups.sort(sorters[f.sort] || sorters['open-desc']);
+    __acctsLastGroups = groups;
     if(!groups.length){ wrap.innerHTML = '<div class="empty">No accounts' + (q ? ' match that search' : (f.partialOnly ? ' with a partial payment' : ' with open invoices')) + '.</div>'; return; }
     const totOpen = groups.reduce(function(s2, g){ return s2 + g.openTotal; }, 0);
+    const totCredit = groups.reduce(function(s2, g){ return s2 + (g.creditTotal || 0); }, 0);
+    const totNet = groups.reduce(function(s2, g){ return s2 + acctBalance(g); }, 0);
     const totInv = groups.reduce(function(s2, g){ return s2 + (f.includePaid ? g.count : g.openCount); }, 0);
-    const pg = pageOf('accounts', groups, [q, f.sort, f.includePaid ? 1 : 0, acctStatus, state.deptFilter, state.officeFilter].join('|'));
+    const pg = pageOf('accounts', groups, [q, f.sort, f.includePaid ? 1 : 0, acctRollup() ? 1 : 0, acctStatus, state.deptFilter, state.officeFilter].join('|'));
     wrap.innerHTML = pagerHTML(pg, 'accounts', 'top') + `
       <table class="log">
-        <thead><tr><th>Account</th><th>Invoices</th><th>Business / Department</th><th>${officeWord()}</th><th>Total open</th><th>Avg age</th><th>Last contact</th>${claimsOps() ? '<th>Last payment</th>' : ''}<th></th></tr></thead>
+        <thead><tr><th>Account</th><th>Invoices</th><th>Business / Department</th><th>${officeWord()}</th><th>${claimsOps() ? 'Balance <span style="font-weight:400;color:var(--slate-soft);">(net of credits)</span>' : 'Total open'}</th><th>Avg age</th><th>Last contact</th>${claimsOps() ? '<th>Last payment</th>' : ''}<th></th></tr></thead>
         <tbody>
           ${pg.rows.map(g => `
             <tr class="acct-row" data-key="${hEsc(g.key)}" onclick="openAccountPanel(this.dataset.key)">
-              <td><div class="acct-name">${hEsc(g.name)}</div><div class="acct-sub">${hEsc(g.contact || 'No contact on file')}${g.contactEmail ? ' · ' + hEsc(g.contactEmail) : ''}${g.sensitive ? ' · <span class="badge sensitive" style="font-size:9.5px;">SENSITIVE</span>' : ''}${g.badDebt ? ' · <span class="badge baddebt" style="font-size:9.5px;">BAD DEBT ×' + g.badDebt + '</span>' : ''}${g.escalated ? ' · <span style="color:var(--rust);font-weight:600;">' + g.escalated + ' escalated</span>' : ''}${g.dnc ? ' · <span style="color:var(--rust);font-weight:600;">Do not contact</span>' : ''}</div>${escalationGroupHTML(g.invoices)}</td>
-              <td><b>${f.includePaid ? g.count : g.openCount}</b>${f.includePaid && g.openCount !== g.count ? '<div class="acct-sub">' + g.openCount + ' open</div>' : ''}</td>
+              <td><div class="acct-name">${hEsc(g.name)}</div>${g.subCount ? '<div class="acct-sub" title="' + hEsc(Object.keys(g.subs).sort(nameCompare).join('\n')) + '">' + g.subCount + ' sub-customer' + (g.subCount === 1 ? '' : 's') + ': ' + hEsc(acctSubsLabel(g, 3)) + '</div>' : ''}<div class="acct-sub">${hEsc(g.contact || 'No contact on file')}${g.contactEmail ? ' · ' + hEsc(g.contactEmail) : ''}${g.sensitive ? ' · <span class="badge sensitive" style="font-size:9.5px;">SENSITIVE</span>' : ''}${g.badDebt ? ' · <span class="badge baddebt" style="font-size:9.5px;">BAD DEBT ×' + g.badDebt + '</span>' : ''}${g.escalated ? ' · <span style="color:var(--rust);font-weight:600;">' + g.escalated + ' escalated</span>' : ''}${g.dnc ? ' · <span style="color:var(--rust);font-weight:600;">Do not contact</span>' : ''}</div>${escalationGroupHTML(g.invoices)}</td>
+              <td><b>${f.includePaid ? g.count : g.openCount}</b>${f.includePaid && g.openCount !== g.count ? '<div class="acct-sub">' + g.openCount + ' open</div>' : ''}${g.creditOnly ? '<div class="acct-sub">nothing open</div>' : ''}</td>
               <td>${hEsc(acctBizLabel(g))}</td>
               <td>${hEsc(Object.keys(g.cities).filter(Boolean).sort().join(', '))}</td>
-              <td class="amt">$${g.openTotal.toLocaleString(undefined,{minimumFractionDigits:2})}${(function(){ const u = claimsOps() ? unappliedSummary(g.name) : null; return u ? (u.pays ? '<div class="unapplied-tag" title="' + u.pays + ' unapplied payment' + (u.pays === 1 ? '' : 's') + ' in QuickBooks">Unapplied payments $' + u.payTotal.toLocaleString(undefined,{minimumFractionDigits:2}) + '</div>' : '') + (u.cms ? '<div class="unapplied-tag" title="' + u.cms + ' open credit memo' + (u.cms === 1 ? '' : 's') + ' in QuickBooks">Credit memos $' + u.cmTotal.toLocaleString(undefined,{minimumFractionDigits:2}) + '</div>' : '') : ''; })()}</td>
+              <td class="amt">${acctBalanceCellHTML(g)}</td>
               <td>${g.openCount ? g.avgAge + ' days' : '—'}</td>
               <td>${g.lastContact ? fmtDate(g.lastContact) : '<span style="color:var(--slate-soft);">—</span>'}</td>
               ${claimsOps() ? '<td style="font-size:12.5px;white-space:nowrap;">' + lastPaymentHTML(lastPaymentOfGroup(g), { none: '—', invoice: true }) + '</td>' : ''}
               <td style="white-space:nowrap;"><button class="btn-small" data-key="${hEsc(g.key)}" onclick="event.stopPropagation(); openAccountPanel(this.dataset.key)">Open</button></td>
             </tr>`).join('')}
         </tbody>
-        <tfoot><tr><td style="font-weight:600;padding:10px 16px;">${groups.length} account${groups.length === 1 ? '' : 's'}</td><td style="font-weight:600;">${totInv}</td><td></td><td></td><td class="amt" style="font-weight:600;">$${totOpen.toLocaleString(undefined,{minimumFractionDigits:2})}</td><td></td><td></td><td></td></tr></tfoot>
+        <tfoot><tr><td style="font-weight:600;padding:10px 16px;">${groups.length} account${groups.length === 1 ? '' : 's'}</td><td style="font-weight:600;">${totInv}</td><td></td><td></td><td class="amt" style="font-weight:600;">${claimsOps() ? moneySigned(totNet) + (totCredit > 0.005 ? '<div class="acct-sub" style="font-weight:400;white-space:nowrap;">Invoices $' + totOpen.toLocaleString(undefined,{minimumFractionDigits:2}) + ' − credits $' + totCredit.toLocaleString(undefined,{minimumFractionDigits:2}) + '</div>' : '') : '$' + totOpen.toLocaleString(undefined,{minimumFractionDigits:2})}</td><td></td><td></td>${claimsOps() ? '<td></td>' : ''}<td></td></tr></tfoot>
       </table>` + pagerHTML(pg, 'accounts');
+  }
+  // CSV of the accounts list as shown (filters, search and roll-up applied),
+  // with the balance split the way a reconciliation against the QuickBooks /
+  // IES A/R aging needs it: invoices, unapplied payments, credit memos, net.
+  let __acctsLastGroups = [];
+  function exportAccountsCsv(){
+    const groups = __acctsLastGroups || [];
+    if(!groups.length){ showToast('Nothing to export - the accounts list is empty.'); return; }
+    const esc = function(v){ v = v == null ? '' : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+    const head = ['Account', 'Sub-customers', 'Open invoices (#)', 'Open invoices ($)', 'Unapplied payments ($)', 'Credit memos ($)', 'Balance net of credits ($)', 'Business', officeWord(), 'Avg age (days)', 'Last contact', 'Last payment', 'Flags', 'Contact', 'AP email'];
+    const lines = [head.join(',')];
+    groups.forEach(function(g){
+      const u = unappliedGroupSummary(g) || { payTotal: 0, cmTotal: 0 };
+      const p = lastPaymentOfGroup(g);
+      const flags = [g.badDebt ? 'Bad debt x' + g.badDebt : '', g.dnc ? (claimsOps() ? 'Sent to Legal' : 'Do not contact') : '', g.escalated ? g.escalated + ' escalated' : '', g.sensitive ? 'Sensitive' : '', g.creditOnly ? 'Credit balance only' : ''].filter(Boolean).join('; ');
+      lines.push([g.name, Object.keys(g.subs).sort(nameCompare).join('; '), g.openCount, g.openTotal.toFixed(2), Number(u.payTotal || 0).toFixed(2), Number(u.cmTotal || 0).toFixed(2), acctBalance(g).toFixed(2), Object.keys(g.biz).filter(Boolean).sort().join('; '), Object.keys(g.cities).filter(Boolean).sort().join('; '), g.openCount ? g.avgAge : '', g.lastContact || '', p ? (Number(p.amount).toFixed(2) + ' on ' + p.paidDate + (p.referenceNumber ? ' #' + p.referenceNumber : '')) : '', flags, g.contact || '', g.contactEmail || ''].map(esc).join(','));
+    });
+    const totOpen = groups.reduce(function(s, g){ return s + g.openTotal; }, 0), totNet = groups.reduce(function(s, g){ return s + acctBalance(g); }, 0);
+    lines.push(['TOTAL', '', groups.reduce(function(s, g){ return s + g.openCount; }, 0), totOpen.toFixed(2), groups.reduce(function(s, g){ return s + Number((unappliedGroupSummary(g) || {}).payTotal || 0); }, 0).toFixed(2), groups.reduce(function(s, g){ return s + Number((unappliedGroupSummary(g) || {}).cmTotal || 0); }, 0).toFixed(2), totNet.toFixed(2)].map(esc).join(','));
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'accounts-' + localDay() + '.csv'; document.body.appendChild(a); a.click(); setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 500);
   }
 
   // Pull from QuickBooks / IES: runs Sync Now on every connected Intuit
@@ -6955,17 +7086,19 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
   function renderAccountPanel(){
     const g = acctGroup(acctPanelKey); if(!g) return;
     document.getElementById('acct-panel-title').textContent = g.name;
-    document.getElementById('acct-panel-sub').textContent = (g.contact ? g.contact + (g.contactEmail ? ' · ' + g.contactEmail : '') : (g.contactEmail || 'No contact on file')) + ' · ' + acctBizLabel(g) + (Object.keys(g.cities).filter(Boolean).length ? ' · ' + Object.keys(g.cities).filter(Boolean).sort().join(', ') : '');
+    document.getElementById('acct-panel-sub').textContent = (g.subCount ? g.subCount + ' sub-customer' + (g.subCount === 1 ? '' : 's') + ' in QuickBooks (' + acctSubsLabel(g, 4) + ') · ' : '') + (g.contact ? g.contact + (g.contactEmail ? ' · ' + g.contactEmail : '') : (g.contactEmail || 'No contact on file')) + ' · ' + acctBizLabel(g) + (Object.keys(g.cities).filter(Boolean).length ? ' · ' + Object.keys(g.cities).filter(Boolean).sort().join(', ') : '');
     const sel = acctSelectedInvoices(g);
     const selTotal = sel.reduce(function(s2, i){ return s2 + invBalance(i); }, 0);
+    const gu = claimsOps() ? unappliedGroupSummary(g) : null;
     document.getElementById('acct-panel-kpis').innerHTML =
       '<div class="acct-kpi"><div class="l">Invoices</div><div class="v">' + g.count + '</div><div class="s">' + g.openCount + ' open</div></div>' +
-      '<div class="acct-kpi"><div class="l">Open balance</div><div class="v">$' + g.openTotal.toLocaleString(undefined,{minimumFractionDigits:2}) + '</div><div class="s">of $' + g.invoiced.toLocaleString(undefined,{minimumFractionDigits:2}) + ' invoiced</div></div>' +
+      (gu ? '<div class="acct-kpi"><div class="l">Balance (net of credits)</div><div class="v"' + (acctBalance(g) < -0.005 ? ' style="color:#9A3F00;"' : '') + '>' + moneySigned(acctBalance(g)) + '</div><div class="s">$' + g.openTotal.toLocaleString(undefined,{minimumFractionDigits:2}) + ' open invoices \u2212 $' + g.creditTotal.toLocaleString(undefined,{minimumFractionDigits:2}) + ' credits' + (acctBalance(g) < -0.005 ? ' · credit balance' : '') + '</div></div>'
+          : '<div class="acct-kpi"><div class="l">Open balance</div><div class="v">$' + g.openTotal.toLocaleString(undefined,{minimumFractionDigits:2}) + '</div><div class="s">of $' + g.invoiced.toLocaleString(undefined,{minimumFractionDigits:2}) + ' invoiced</div></div>') +
       '<div class="acct-kpi"><div class="l">Average age</div><div class="v">' + (g.openCount ? g.avgAge + 'd' : '—') + '</div><div class="s">open invoices</div></div>' +
       '<div class="acct-kpi"><div class="l">Last contact</div><div class="v" style="font-size:15px;">' + (g.lastContact ? fmtDate(g.lastContact) : '—') + '</div><div class="s">' + (g.invoices.filter(sentFromAccounts).length ? 'statement sent from Accounts tab' : 'across all invoices') + '</div></div>' +
-      (claimsOps() ? (function(){ const u = unappliedSummary(g.name); return u ? '<div class="acct-kpi unapplied"><div class="l">' + unappliedHeadLabel(u) + '</div><div class="v">$' + u.total.toLocaleString(undefined,{minimumFractionDigits:2}) + '</div><div class="s">' + hEsc(u.label) + '</div></div>' : ''; })() : '') +
+      (gu ? '<div class="acct-kpi unapplied"><div class="l">' + unappliedHeadLabel(gu) + '</div><div class="v">$' + gu.total.toLocaleString(undefined,{minimumFractionDigits:2}) + '</div><div class="s">' + hEsc(gu.label) + ' · netted above</div></div>' : '') +
       (claimsOps() ? (function(){ const p = lastPaymentOfGroup(g); return '<div class="acct-kpi"><div class="l">Last payment</div><div class="v" style="font-size:15px;">' + (p ? '$' + Number(p.amount).toLocaleString(undefined,{minimumFractionDigits:2}) : '—') + '</div><div class="s">' + (p ? fmtDate(p.paidDate) + (p.paymentMethod ? ' · ' + hEsc(paymentMethodLabel(p.paymentMethod)) : '') + (p.invoiceNumber ? ' · ' + hEsc(p.invoiceNumber) : '') : 'no payments yet') + '</div></div>'; })() : '');
-    (function(){ const box = document.getElementById('acct-panel-unapplied'); if (box) box.innerHTML = claimsOps() ? unappliedListHTML(g.name) : ''; })();
+    (function(){ const box = document.getElementById('acct-panel-unapplied'); if (box) box.innerHTML = claimsOps() ? unappliedListHTMLOf(g.credits || []) : ''; })();
     (function(){
       const box = document.getElementById('acct-panel-sensitive'); if (!box) return;
       if (!claimsOps()) { box.innerHTML = ''; return; }
@@ -6980,7 +7113,7 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
         const paid = inv.jobStatus === 'paid' || invBalance(inv) <= 0;
         return '<tr class="' + (paid ? 'paid' : '') + '">' +
           '<td><input type="checkbox" ' + (acctSelected[inv.id] ? 'checked' : '') + ' onchange="acctToggle(' + JSON.stringify(inv.id) + ')"></td>' +
-          '<td>' + acctLink(inv.id, inv.invoiceNumber || ('#' + inv.id)) + '</td>' +
+          '<td>' + acctLink(inv.id, inv.invoiceNumber || ('#' + inv.id)) + (g.subCount && acctKey(inv.name) !== g.key ? '<div class="acct-sub" style="font-size:11px;">' + hEsc(inv.name) + '</div>' : '') + '</td>' +
           '<td>' + (inv.invoiceDate ? fmtDate(inv.invoiceDate) : '—') + '</td>' +
           '<td>' + agingDays(inv) + 'd</td>' +
           '<td>' + hEsc(deptLabel(inv)) + '</td>' +
