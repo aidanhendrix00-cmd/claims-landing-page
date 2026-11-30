@@ -8134,6 +8134,8 @@ if (mailbox.provider === 'microsoft') {
 const gh = { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' };
 const toRecipients = (Array.isArray(opts.to) ? opts.to : [opts.to]).map(function (a) { return { emailAddress: { address: a } }; });
 const ccRecipients = (opts.cc || []).map(function (a) { return { emailAddress: { address: a } }; });
+// x-claims-sent lets the inbox sweep recognise this message as clAIms' own
+// even when the owner later replies to it from the same mailbox.
 const fields = { subject: opts.subject, body: { contentType: 'HTML', content: opts.html }, toRecipients: toRecipients, ccRecipients: ccRecipients, internetMessageHeaders: [{ name: 'x-claims-sent', value: newMessageId(mailbox.email) }] };
 let draft = null;
 if (th && th.providerMessageId) {
