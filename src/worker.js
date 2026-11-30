@@ -848,12 +848,12 @@ const ACCOUNT_REPORTS_SCRIPT = `<script>
   function packRow(a){ return legal() ? [flagsOf(a).join(' · '), followUpText(a), claimStatusText(a)] : []; }
 
   var REPORTS = {
-    queue: { label: 'Invoice Queue', dateField: 'Invoice date', needs: ['accounts'] },
-    accounts: { label: 'Accounts', dateField: 'Invoice date', needs: ['accounts'] },
-    ar: { label: 'Accounts Receivable', dateField: 'Invoice date', needs: ['accounts'] },
-    mtd: { label: 'Invoiced (by invoice date)', dateField: 'Invoice date', needs: ['accounts'] },
+    queue: { label: 'Invoice Queue', dateField: 'Invoice date', needs: ['accounts', 'payments'] },
+    accounts: { label: 'Accounts', dateField: 'Invoice date', needs: ['accounts', 'payments'] },
+    ar: { label: 'Accounts Receivable', dateField: 'Invoice date', needs: ['accounts', 'payments'] },
+    mtd: { label: 'Invoiced (by invoice date)', dateField: 'Invoice date', needs: ['accounts', 'payments'] },
     collected: { label: 'Collected (payments)', dateField: 'Payment date', needs: ['accounts', 'payments'] },
-    aging: { label: 'Aging Report', dateField: 'Invoice date', needs: ['accounts'] },
+    aging: { label: 'Aging Report', dateField: 'Invoice date', needs: ['accounts', 'payments'] },
     responses: { label: 'Response Received', dateField: 'Last contact', needs: ['accounts'] },
     escalations: { label: 'Escalations', dateField: 'Invoice date', needs: ['accounts'] },
     comms: { label: 'Comms Log', dateField: 'Sent', needs: ['accounts', 'comms'] },
@@ -970,9 +970,25 @@ const ACCOUNT_REPORTS_SCRIPT = `<script>
   function baseCols(){ return ['Account', 'Invoice #', 'Invoice date', 'Days', cityWord(), bizWord(), 'Payer', 'Status', 'Invoiced', 'Paid', 'Balance due']; }
   function baseRow(a){ return [a.name, a.invoiceNumber || '', fmtDay(a.invoicedDate), ageDays(a), officeLabel(a.officeLocation), deptLabel(a.department), PAYER[a.payer] || a.payer || '', statusLabel(a), money(a.amount), money(a.paidAmount), money(balance(a))]; }
 
+  // A payment dated after today is post-dated: it is not money received until
+  // that date, so it is left out of Collected and added back to the invoice
+  // balance (the dashboard applies the same rule to everything it shows).
+  function withoutPostDated(){
+    var today = day(new Date()), pd = {};
+    (R.payments || []).forEach(function(p){ var d = day(p.deposited_on || p.created_at); if(d && d > today && p.kind !== 'credit') pd[String(p.account_id)] = (pd[String(p.account_id)] || 0) + Number(p.amount || 0); });
+    var accounts = (R.accounts || []).map(function(a){
+      var x = pd[String(a.id)]; if(!x) return a;
+      var b = Object.assign({}, a); b.paidAmount = Math.max(0, +(Number(a.paidAmount || 0) - x).toFixed(2));
+      if(Number(b.amount || 0) - b.paidAmount > 0.005){ if(String(b.jobStatus || '') === 'paid') b.jobStatus = 'in_ar'; b.paidDate = null; }
+      return b;
+    });
+    var payments = (R.payments || []).filter(function(p){ var d = day(p.deposited_on || p.created_at); return !(d && d > today); });
+    return { accounts: accounts, payments: payments };
+  }
   function build(f){
-    var accts = (R.accounts || []).filter(function(a){ return accountMatches(a, f); });
-    var byId = {}; (R.accounts || []).forEach(function(a){ byId[String(a.id)] = a; });
+    var D = withoutPostDated();
+    var accts = D.accounts.filter(function(a){ return accountMatches(a, f); });
+    var byId = {}; D.accounts.forEach(function(a){ byId[String(a.id)] = a; });
     var cols, rows, title = REPORTS[f.type].label, foot = null;
     if(f.type === 'queue' || f.type === 'mtd'){
       var list = accts.filter(function(a){ return inRange(a.invoicedDate, f) && statusMatches(a, f === 'queue' ? f : f); });
@@ -1008,7 +1024,7 @@ const ACCOUNT_REPORTS_SCRIPT = `<script>
       rows = ar.map(function(a){ return baseRow(a).concat([a.contact || '', a.contactEmail || '', a.contactInfo || '', fmtDay(a.lastContact), a.responded === 'replied' ? 'Yes' : (a.responded === 'opened' ? 'Opened' : (a.responded === 'sent' ? 'No response yet' : 'None')), a.responseSummary || '', a.note || '', fmtDay(followUpDay(a.lastFollowUpAt)), a.lastFollowUpBy || '', fmtDay(a.projectedPaymentDate), PT[a.paymentType] || a.paymentType || '', a.doNotContact ? 'Yes' : 'No', a.escalated ? 'Yes' : 'No']).concat(packRow(a)); });
       foot = totals(ar);
     } else if(f.type === 'collected'){
-      var pays = (R.payments || []).map(function(p){ return { p: p, a: byId[String(p.account_id)] }; }).filter(function(x){ return x.a && accountMatches(x.a, f) && inRange(x.p.deposited_on || x.p.created_at, f); });
+      var pays = D.payments.map(function(p){ return { p: p, a: byId[String(p.account_id)] }; }).filter(function(x){ return x.a && accountMatches(x.a, f) && inRange(x.p.deposited_on || x.p.created_at, f); });
       pays.sort(function(x, y){ return String(y.p.deposited_on || y.p.created_at || '').localeCompare(String(x.p.deposited_on || x.p.created_at || '')) || byName(x.a, y.a); });
       cols = ['Payment date', 'Account', 'Invoice #', cityWord(), bizWord(), 'Payer', 'Amount', 'Method', 'Reference', 'Payer name', 'Bank', 'Memo', 'Source'].concat(legal() ? ['Flags'] : []);
       rows = pays.map(function(x){ return [fmtDay(x.p.deposited_on || x.p.created_at), x.a.name, x.a.invoiceNumber || '', officeLabel(x.a.officeLocation), deptLabel(x.a.department), PAYER[x.a.payer] || '', money(x.p.amount), PT[x.p.method] || x.p.method || '', x.p.reference || '', x.p.payer_name || '', x.p.bank_name || '', x.p.memo || '', x.p.source || (x.p.recorded_by ? 'manual' : 'integration')].concat(legal() ? [flagsOf(x.a).join(' · ')] : []); });
