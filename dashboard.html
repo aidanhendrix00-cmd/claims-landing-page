@@ -1243,7 +1243,8 @@
 
     <!-- ===================== RESPONSE RECEIVED VIEW ===================== -->
     <section class="view" id="view-responses">
-      <div class="topbar"><div><h1>Response Received</h1><p>Replies logged autonomously the moment an invoice's status flips to "replied" &#8212; and reflected immediately in the Response Summary column on Accounts Receivable</p></div></div>
+      <div class="topbar"><div><h1>Response Received</h1><p>Replies logged autonomously the moment an invoice's status flips to "replied" &#8212; and reflected immediately in the Response Summary column on Accounts Receivable</p></div>
+        <button class="btn-primary" id="resp-check-now" data-real-only="1" style="display:none;white-space:nowrap;" onclick="checkRepliesNow()" title="Read your connected inbox for customer replies right now instead of waiting for the next automatic check (every 5 minutes)">Check for replies now</button></div>
       <div class="kpis" id="responses-kpis"></div>
       <div class="mtd-filters" data-scope-panel="responses"></div>
 
@@ -2946,6 +2947,7 @@ qbInit();
     state.currentUser = { email: data.email, role: data.role, office: data.office || null, fullName: data.fullName || null, companyName: data.companyName || null, demandTemplate: data.demandTemplate || null };
     // Demo-only controls: the time simulator and the local cadence trigger.
     document.querySelectorAll('.sim-clock, [data-demo-only]').forEach(function(el){ el.style.display = 'none'; });
+    document.querySelectorAll('[data-real-only]').forEach(function(el){ el.style.display = ''; });
     document.querySelectorAll('[data-admin-only]').forEach(function(el){
       el.style.display = (state.currentUser.role === 'admin') ? '' : 'none';
     });
@@ -9052,6 +9054,35 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
     showToast('Advanced all open invoices by 1 day \u2014 running cadence engine\u2026');
     await runCadenceForAll();
     saveState(); renderAll();
+  }
+
+  // Response Received: read the connected inbox for replies on demand. The
+  // worker does the same thing every five minutes; this is for "I just got
+  // their email, show it to me now".
+  let __checkingReplies = false;
+  async function checkRepliesNow(){
+    if (__checkingReplies) return;
+    const btn = document.getElementById('resp-check-now');
+    __checkingReplies = true;
+    if (btn) { btn.disabled = true; btn.textContent = 'Checking\u2026'; }
+    try {
+      const r = await fetch('/api/inbox/check', { method: 'POST', credentials: 'include' });
+      const d = await r.json().catch(function(){ return {}; });
+      if (!r.ok || !d.ok) {
+        showToast(d.error || (d.code === 'reconnect' ? 'Reconnect your email on My Account to read replies.' : 'Could not check your inbox just now.'));
+      } else if (d.logged > 0) {
+        showToast(d.logged === 1 ? '1 new reply logged.' : (d.logged + ' new replies logged.'));
+        await loadRealAccounts();
+        renderAll();
+      } else {
+        showToast('No new replies in your inbox yet.');
+      }
+    } catch (e) {
+      showToast('Could not check your inbox just now.');
+    } finally {
+      __checkingReplies = false;
+      if (btn) { btn.disabled = false; btn.textContent = 'Check for replies now'; }
+    }
   }
 
   async function runCadenceNow(){
