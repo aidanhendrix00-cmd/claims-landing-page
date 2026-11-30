@@ -4088,7 +4088,9 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
   function kpiHTML(items){
     return items.map(function(k){ return '<div class="kpi"' + (k.title ? ' title="' + hEsc(k.title) + '"' : '') + '><div class="label">' + k.label + '</div><div class="value">' + k.value + '</div><div class="sub' + (k.cls ? ' ' + k.cls : '') + '">' + (k.sub || '') + '</div></div>'; }).join('');
   }
-  function money0(n){ return '$' + Number(n || 0).toLocaleString(undefined,{maximumFractionDigits:0}); }
+  // Rounded dollars by default; the ops pack wants every A/R figure exact to
+  // the cent, so there money0 shows cents too.
+  function money0(n){ if(typeof claimsOps === 'function' && claimsOps()) return money2(n); return '$' + Number(n || 0).toLocaleString(undefined,{maximumFractionDigits:0}); }
   function weekRange(){
     const d = new Date(); d.setHours(0,0,0,0);
     const dow = (d.getDay() + 6) % 7; // Monday = 0
@@ -4975,13 +4977,17 @@ function todoRowHTML(item, num, priority){
 
   function renderKpis(){
     const active = activeInvoices();
-    const totalAR = active.reduce((s,i) => s + balanceDue(i), 0);
+    const grossAR = active.reduce((s,i) => s + balanceDue(i), 0);
+    // Ops pack: Total A/R is open invoices less the credits QuickBooks holds
+    // for those customers, never below zero per account (see accountGroups).
+    const netted = claimsOps() ? accountGroups(false).reduce(function(a, g){ return a + (g.creditApplied || 0); }, 0) : 0;
+    const totalAR = grossAR - netted;
     const partialCount = active.filter(isPartiallyPaid).length;
     const avgDays = active.length ? Math.round(active.reduce((s,i) => s + i.days, 0) / active.length) : 0;
     const needsAttn = state.invoices.filter(i=>i.needsAttention).length;
     const el = document.getElementById('kpis');
     el.innerHTML = `
-      <div class="kpi"><div class="label">Total AR Outstanding</div><div class="value">$${totalAR.toLocaleString(undefined,{maximumFractionDigits:0})}</div><div class="sub">across ${active.length} open invoices${partialCount ? ' &middot; ' + partialCount + ' partially paid' : ''}</div></div>
+      <div class="kpi"><div class="label">Total AR Outstanding</div><div class="value">${claimsOps() ? money2(totalAR) : '$' + totalAR.toLocaleString(undefined,{maximumFractionDigits:0})}</div><div class="sub">across ${active.length} open invoices${partialCount ? ' &middot; ' + partialCount + ' partially paid' : ''}${netted > 0.005 ? ' &middot; ' + money2(grossAR) + ' invoiced less ' + money2(netted) + ' credits' : ''}</div></div>
       ${claimsOps() ? `<div class="kpi fu-kpi" title="Open invoices with no response 3+ business days after the last outreach"><div class="label">Follow-ups Due</div><div class="value">${active.filter(function(i){ return !!followUpReminder(i); }).length}</div><div class="sub">${(function(){ const od = active.map(followUpReminder).filter(function(r){ return r && r.level === 'overdue'; }); const rep = od.filter(function(r){ return r.reason === 'reply'; }).length; return od.length + ' overdue (5+ business days' + (rep ? ' \u00b7 ' + rep + ' with a reply waiting' : '') + ')'; })()}</div></div>` : ''}
       <div class="kpi"><div class="label">Avg. Days Outstanding</div><div class="value">${avgDays}</div><div class="sub">across all open invoices</div></div>
       <div class="kpi"><div class="label">In Active Cadence</div><div class="value">${active.filter(i=>!i.escalated).length}</div><div class="sub ${state.invoices.filter(i=>i.escalated).length?'up':''}">${state.invoices.filter(i=>i.escalated).length} escalated</div></div>
