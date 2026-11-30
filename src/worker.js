@@ -4048,6 +4048,7 @@ out.department = cfg.department || null; out.departmentLabel = cfg.department &&
 out.importing = !!(r.status === 'connected' && cfg.import && cfg.import.phase !== 'done'); out.imported = (cfg.import && cfg.import.imported) || 0;
 out.needsReconnect = !!(cfg.needsReconnect || (r.status === 'connected' && cfg.environment && cfg.environment !== (qboSandbox(env) ? 'sandbox' : 'production')));
 out.lastError = r.status === 'connected' ? (cfg.lastError || null) : null;
+out.tieout = cfg.tieout || null;
 }
 return out;
 });
@@ -5095,6 +5096,7 @@ if (!opts.force && Date.now() - since.getTime() < QBO_CDC_POLL_MS) {
 // sweep and parent tags), which costs nothing when nothing is due.
 if (conn.cfg.throttledUntil) await qboSaveConfig(env, conn, { throttledUntil: null });
 try { await qboUnappliedRefresh(env, conn); } catch (e) { console.log('QBO_UNAPPLIED_FAILED integration=' + conn.id + ' ' + (e && e.message)); }
+try { await qboAgingRefresh(env, conn); } catch (e) { console.log('QBO_AGING_FAILED integration=' + conn.id + ' ' + (e && e.message)); if (e && e.status === 429) throw e; }
 try { await qboParentRefresh(env, conn); } catch (e) { console.log('QBO_PARENTS_FAILED integration=' + conn.id + ' ' + (e && e.message)); }
 try { await qboBalanceSweepStep(env, conn); } catch (e) { console.log('QBO_SWEEP_FAILED integration=' + conn.id + ' ' + (e && e.message)); }
 return;
@@ -5147,6 +5149,7 @@ await qboSaveConfig(env, conn, { cdcAt: startedAt, lastError: null, throttledUnt
 // Housekeeping that does not depend on change notifications: unapplied
 // payments and credit memos (hourly) and the open-balance sweep (daily).
 try { await qboUnappliedRefresh(env, conn); } catch (e) { console.log('QBO_UNAPPLIED_FAILED integration=' + conn.id + ' ' + (e && e.message)); }
+try { await qboAgingRefresh(env, conn); } catch (e) { console.log('QBO_AGING_FAILED integration=' + conn.id + ' ' + (e && e.message)); }
 try { await qboParentRefresh(env, conn); } catch (e) { console.log('QBO_PARENTS_FAILED integration=' + conn.id + ' ' + (e && e.message)); }
 try { await qboBalanceSweepStep(env, conn); } catch (e) { console.log('QBO_SWEEP_FAILED integration=' + conn.id + ' ' + (e && e.message)); }
 }
@@ -5243,9 +5246,162 @@ if (!(amt > 0)) continue;
 rows.push({ tenant_id: conn.tenant_id, integration_id: conn.id, external_id: prefix + 'UC' + cm.Id, kind: 'credit_memo', customer_name: String((cm.CustomerRef && cm.CustomerRef.name) || '').slice(0, 200), parent_name: parentOf[String(cm.CustomerRef && cm.CustomerRef.value)] || null, amount: amt,
 txn_date: cm.TxnDate || null, reference: cm.DocNumber ? String(cm.DocNumber).slice(0, 80) : null, memo: ((cm.CustomerMemo && cm.CustomerMemo.value) || cm.PrivateNote) ? String((cm.CustomerMemo && cm.CustomerMemo.value) || cm.PrivateNote).slice(0, 300) : null, total_amount: round2(cm.TotalAmt), updated_at: new Date().toISOString() });
 }
-await pgDelete(env, 'unapplied_credits', 'tenant_id=' + pgEq(conn.tenant_id) + '&integration_id=' + pgEq(conn.id));
+await pgDelete(env, 'unapplied_credits', 'tenant_id=' + pgEq(conn.tenant_id) + '&integration_id=' + pgEq(conn.id) + '&kind=neq.journal');
 for (const r of rows.slice(0, 2000)) { try { await pgInsert(env, 'unapplied_credits', r); } catch (e) {} }
 await qboSaveConfig(env, conn, { unappliedAt: new Date().toISOString(), unappliedCount: rows.length });
+}
+
+/* ---- The IES / QuickBooks A/R aging itself, hourly ----
+   One report call per company file (AgedReceivableDetail as of today) gives
+   every open item the way the IES aging shows it: invoices, unapplied
+   payments, credit memos AND the journal entries, deposits and other A/R
+   charges that are not invoices and that nothing else syncs. From it:
+   1. "other" A/R items are stored as kind 'journal' credits (signed: a credit
+      to A/R nets like a credit memo, a debit adds to the customer's A/R), so
+      the dashboard matches the aging for customers like Galen Terrace and
+      Willow Pointe;
+   2. every sub-customer on the report is tagged with its top-level customer
+      (the report prints "Parent:Child"), so roll-ups are right without the
+      customer-list backfill;
+   3. a tie-out: per top-level customer, the aging total vs what clAIms holds
+      (open invoices less credits), plus invoice-level differences. Saved on
+      the connection (cfg.tieout) and shown on the Integrations tab. */
+const QBO_AGING_EVERY_MS = 3600000;
+const QBO_AGING_LIST_MAX = 60;
+function qboReportColumns(rep) {
+const cols = (rep && rep.Columns && rep.Columns.Column) || [];
+const idx = {};
+cols.forEach(function (c, i) {
+const t = String(c.ColTitle || '').toLowerCase(), ty = String(c.ColType || '').toLowerCase();
+if (idx.date == null && (ty === 'tx_date' || t === 'date')) idx.date = i;
+if (idx.type == null && (ty === 'txn_type' || t === 'transaction type')) idx.type = i;
+if (idx.num == null && (ty === 'doc_num' || t === 'num')) idx.num = i;
+if (idx.customer == null && (ty === 'cust_name' || t === 'customer' || t === 'name')) idx.customer = i;
+if (idx.open == null && (/open_bal/.test(ty) || t === 'open balance')) idx.open = i;
+if (idx.amount == null && (ty === 'subt_amount' || ty === 'amount' || t === 'amount')) idx.amount = i;
+});
+return idx;
+}
+function qboReportDataRows(rep) {
+const out = [];
+(function walk(rows) {
+for (const r of ((rows && rows.Row) || [])) {
+if (r.ColData && (r.type === 'Data' || !r.type) && !r.Header) out.push(r.ColData);
+if (r.Rows) walk(r.Rows);
+}
+})(rep && rep.Rows);
+return out;
+}
+function qboAgingItems(rep) {
+const idx = qboReportColumns(rep);
+if (idx.customer == null || idx.open == null) throw new Error('AgedReceivableDetail: unexpected columns ' + JSON.stringify((rep.Columns && rep.Columns.Column || []).map(function (c) { return c.ColTitle; })));
+const items = [];
+for (const cd of qboReportDataRows(rep)) {
+const get = function (i) { return i == null || !cd[i] ? '' : String(cd[i].value == null ? '' : cd[i].value).trim(); };
+const full = get(idx.customer); if (!full) continue;
+const open = round2(parseFloat(get(idx.open).replace(/[^0-9.\-]/g, '')) || 0);
+const segs = full.split(':').map(function (x) { return x.trim(); }).filter(Boolean);
+let id = null; for (const c of cd) { if (c && c.id) { id = String(c.id); break; } }
+items.push({ full: full, customer: segs[segs.length - 1] || full, parent: segs.length > 1 ? segs[0] : null, type: get(idx.type), num: get(idx.num), date: get(idx.date), amount: round2(parseFloat(get(idx.amount).replace(/[^0-9.\-]/g, '')) || 0), open: open, id: id });
+}
+return items;
+}
+function qboTopOf(parent, name) { return String(parent || name || '').trim(); }
+function qboKey(s) { return String(s || '').toLowerCase().replace(/\s+/g, ' ').trim(); }
+async function qboAgingRefresh(env, conn, opts) {
+opts = opts || {};
+const cfg = conn.cfg || {};
+const last = cfg.agingAt ? new Date(cfg.agingAt).getTime() : 0;
+if (!opts.force && Date.now() - last < QBO_AGING_EVERY_MS) return null;
+const asOf = todayCentral();
+const rep = await qboGet(env, conn, 'reports/AgedReceivableDetail?report_date=' + asOf + '&aging_method=Report_Date');
+const items = qboAgingItems(rep);
+const now = new Date().toISOString();
+const prefix = qboExtPrefix(conn);
+// 1. A/R items that are not invoices, credit memos or unapplied payments.
+const others = items.filter(function (it) { return !/^(invoice|credit memo|payment)$/i.test(it.type) && Math.abs(it.open) > 0.005; });
+const rows = others.map(function (it) {
+return { tenant_id: conn.tenant_id, integration_id: conn.id, external_id: prefix + 'UJ' + (it.id || (it.type + '-' + it.num + '-' + it.date + '-' + it.open).replace(/[^A-Za-z0-9.\-]+/g, '_').slice(0, 60)),
+kind: 'journal', customer_name: it.customer.slice(0, 200), parent_name: it.parent ? it.parent.slice(0, 200) : null, amount: round2(-it.open), txn_date: qboReportDate(it.date),
+reference: (it.num ? it.num + ' ' : '') + it.type, memo: it.type + ' on the IES A/R aging' + (it.open > 0 ? ' (adds to the balance)' : ' (credit)'), total_amount: round2(Math.abs(it.amount || it.open)), updated_at: now };
+});
+await pgDelete(env, 'unapplied_credits', 'tenant_id=' + pgEq(conn.tenant_id) + '&integration_id=' + pgEq(conn.id) + '&kind=eq.journal');
+for (const r of rows.slice(0, 500)) { try { await pgInsert(env, 'unapplied_credits', r); } catch (e) {} }
+// 2. Top-level customer for every sub-customer the report names.
+const byParent = {}; const parentOfChild = {};
+for (const it of items) { if (it.parent) { parentOfChild[qboKey(it.customer)] = it.parent; (byParent[it.parent] = byParent[it.parent] || {})[it.customer] = 1; } }
+for (const parent of Object.keys(byParent)) {
+for (const chunk of qboChunks(Object.keys(byParent[parent]), 40)) {
+const names = chunk.map(function (n) { return '"' + String(n).replace(/"/g, '').replace(/\\/g, '') + '"'; }).join(',');
+try { await pgUpdate(env, 'accounts', 'tenant_id=' + pgEq(conn.tenant_id) + '&integration_id=' + pgEq(conn.id) + '&customer_name=in.(' + encodeURIComponent(names) + ')&or=(qbo_parent.is.null,qbo_parent.neq.' + encodeURIComponent('"' + parent.replace(/"/g, '') + '"') + ')', { qbo_parent: parent.slice(0, 200), updated_at: now }); } catch (e) { console.log('QBO_AGING_PARENT_FAILED integration=' + conn.id + ' ' + (e && e.message)); }
+try { await pgUpdate(env, 'unapplied_credits', 'tenant_id=' + pgEq(conn.tenant_id) + '&integration_id=' + pgEq(conn.id) + '&customer_name=in.(' + encodeURIComponent(names) + ')&parent_name=is.null', { parent_name: parent.slice(0, 200) }); } catch (e) {}
+}
+}
+// 3. Tie-out: IES per top-level customer vs clAIms (open invoices less credits).
+const qbo = {}; const qboInv = {};
+for (const it of items) {
+const k = qboKey(qboTopOf(it.parent, it.customer)); if (!qbo[k]) qbo[k] = { name: qboTopOf(it.parent, it.customer), total: 0 };
+qbo[k].total = round2(qbo[k].total + it.open);
+if (/^invoice$/i.test(it.type) && it.num) qboInv[qboKey(it.num)] = { num: it.num, customer: it.full, open: it.open, date: it.date };
+}
+const accts = await pgSelectAll(env, 'accounts', 'tenant_id=' + pgEq(conn.tenant_id) + '&integration_id=' + pgEq(conn.id) + '&status=neq.paid&select=customer_name,qbo_parent,invoice_number,amount,paid_amount,credit_amount,invoiced_at');
+const credits = await pgSelectAll(env, 'unapplied_credits', 'tenant_id=' + pgEq(conn.tenant_id) + '&integration_id=' + pgEq(conn.id) + '&select=customer_name,parent_name,kind,amount');
+const claims = {}; const claimsInv = {};
+const topFor = function (name, parent) { return qboTopOf(parent || parentOfChild[qboKey(name)], name); };
+for (const a of (accts || [])) {
+const bal = round2(Number(a.amount || 0) - Number(a.paid_amount || 0) - Number(a.credit_amount || 0));
+const day = a.invoiced_at ? String(a.invoiced_at).slice(0, 10) : '';
+if (!(bal > 0.005) || !day || day > asOf) continue;
+const top = topFor(a.customer_name, a.qbo_parent); const k = qboKey(top);
+if (!claims[k]) claims[k] = { name: top, total: 0 };
+claims[k].total = round2(claims[k].total + bal);
+if (a.invoice_number) claimsInv[qboKey(a.invoice_number)] = { num: a.invoice_number, customer: a.customer_name, open: bal, date: day };
+}
+for (const c of (credits || [])) {
+const top = topFor(c.customer_name, c.parent_name); const k = qboKey(top);
+if (!claims[k]) claims[k] = { name: top, total: 0 };
+claims[k].total = round2(claims[k].total - Number(c.amount || 0));
+}
+const keys = {}; Object.keys(qbo).forEach(function (k) { keys[k] = 1; }); Object.keys(claims).forEach(function (k) { keys[k] = 1; });
+const mismatches = []; let matched = 0, qboTotal = 0, claimsTotal = 0;
+for (const k of Object.keys(keys)) {
+const q = qbo[k] ? qbo[k].total : 0, c = claims[k] ? claims[k].total : 0;
+qboTotal = round2(qboTotal + q); claimsTotal = round2(claimsTotal + c);
+if (Math.abs(q - c) <= 0.005) { if (Math.abs(q) > 0.005 || Math.abs(c) > 0.005) matched++; continue; }
+mismatches.push({ customer: (qbo[k] || claims[k]).name, ies: q, claims: c, diff: round2(c - q) });
+}
+mismatches.sort(function (a, b) { return Math.abs(b.diff) - Math.abs(a.diff); });
+const missingInClaims = [], missingInIes = [], balanceDiffers = [];
+for (const k of Object.keys(qboInv)) { const q = qboInv[k], c = claimsInv[k]; if (!c) missingInClaims.push(q); else if (Math.abs(q.open - c.open) > 0.005) balanceDiffers.push({ num: q.num, customer: q.customer, ies: q.open, claims: c.open }); }
+for (const k of Object.keys(claimsInv)) { if (!qboInv[k]) missingInIes.push(claimsInv[k]); }
+const tieout = { at: now, asOf: asOf, iesTotal: qboTotal, claimsTotal: claimsTotal, customers: Object.keys(keys).length, matched: matched, mismatchCount: mismatches.length,
+mismatches: mismatches.slice(0, QBO_AGING_LIST_MAX), otherItems: others.length, otherItemsTotal: round2(others.reduce(function (s, it) { return s + it.open; }, 0)),
+invoices: { missingInClaimsCount: missingInClaims.length, missingInClaims: missingInClaims.slice(0, QBO_AGING_LIST_MAX), missingInIesCount: missingInIes.length, missingInIes: missingInIes.slice(0, QBO_AGING_LIST_MAX), balanceDiffersCount: balanceDiffers.length, balanceDiffers: balanceDiffers.slice(0, QBO_AGING_LIST_MAX) } };
+await qboSaveConfig(env, conn, { agingAt: now, tieout: tieout });
+return tieout;
+}
+function qboReportDate(s) {
+const m = String(s || '').match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+if (m) return m[3] + '-' + m[1].padStart(2, '0') + '-' + m[2].padStart(2, '0');
+return /^\d{4}-\d{2}-\d{2}/.test(String(s || '')) ? String(s).slice(0, 10) : null;
+}
+// POST /api/quickbooks/tieout { id } - admin: pull the aging now and tie out.
+async function handleQuickBooksTieout(request, env) {
+const user = await getSessionUser(request, env);
+if (!user) return json({ ok: false }, 401);
+if (user.role !== 'admin') return json({ ok: false, error: 'Admins only' }, 403);
+let body; try { body = await request.json(); } catch (e) { body = {}; }
+const conns = await qboLoadConns(env, 'tenant_id=' + pgEq(user.tenant_id) + (body.id ? '&id=' + pgEq(body.id) : ''));
+const out = [];
+for (const conn of conns) {
+if (conn.status !== 'connected') continue;
+try { const t = await qboAgingRefresh(env, conn, { force: true }); out.push({ id: conn.id, companyName: conn.cfg.companyName || null, ok: true, tieout: t }); }
+catch (e) {
+const monthlyCap = e && e.status === 429 && /monthly limit|ThrottleExceeded/i.test(String(e.body || e.message || ''));
+out.push({ id: conn.id, companyName: conn.cfg.companyName || null, ok: false, error: monthlyCap ? 'QuickBooks has blocked reads for this month (Intuit app plan limit). The tie-out runs on its own once the limit resets.' : ('Could not pull the aging: ' + String(e && e.message || '').slice(0, 160)) });
+}
+}
+return json({ ok: true, results: out });
 }
 // Daily: tag every invoice of a sub-customer with its top-level QuickBooks
 // customer (accounts.qbo_parent). New invoices get it on ingest; this covers
@@ -11804,6 +11960,7 @@ if (url.pathname === '/api/quickbooks/callback' && request.method === 'GET') { r
 if (url.pathname === '/api/quickbooks/status' && request.method === 'GET') { return handleQuickBooksStatus(request, env, ctx); }
 if (url.pathname === '/api/quickbooks/department' && request.method === 'POST') { return handleQuickBooksDepartment(request, env, ctx); }
 if (url.pathname === '/api/quickbooks/diagnose' && request.method === 'GET') { return handleQuickBooksDiagnose(request, env); }
+if (url.pathname === '/api/quickbooks/tieout' && request.method === 'POST') { return handleQuickBooksTieout(request, env); }
 if (url.pathname === '/api/quickbooks/line-audit' && request.method === 'GET') { return handleQuickBooksLineAudit(request, env); }
 if (url.pathname === '/api/accounts/unapplied' && request.method === 'GET') { return handleAccountsUnapplied(request, env); }
 if (url.pathname === '/api/quickbooks/sandbox-cleanup' && request.method === 'POST') { return handleQuickBooksSandboxCleanup(request, env); }
