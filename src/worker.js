@@ -4393,6 +4393,9 @@ if (raw.sentToCollections) { commonFields.do_not_contact_at = nowIso; commonFiel
 else { commonFields.do_not_contact_at = null; commonFields.do_not_contact_by = null; }
 }
 if (raw.pa !== undefined) commonFields.pa = !!raw.pa;
+// Top-level QuickBooks customer (sub-customer roll-up); only a sync that
+// knows it writes it, null meaning "this customer is top-level itself".
+if (raw.qboParent !== undefined) commonFields.qbo_parent = raw.qboParent ? String(raw.qboParent).slice(0, 200) : null;
 // Credits and write-offs from the accounting system (QuickBooks credit memos).
 if (raw.creditAmount !== undefined && raw.creditAmount !== null) commonFields.credit_amount = round2(raw.creditAmount);
 if (raw.badDebt !== undefined && raw.badDebt !== null) {
@@ -4807,6 +4810,21 @@ if (n && names.indexOf(n) === -1) names.push(String(n));
 }
 return names;
 }
+// A sub-customer ("job") in QuickBooks carries its parents in
+// FullyQualifiedName as "Parent:Child:Grandchild". QuickBooks' A/R aging
+// summary reports the top-level customer with every sub-customer rolled up,
+// and nets unapplied payments and credit memos at that level, so clAIms keeps
+// the top-level name beside each invoice and credit. A top-level customer
+// has no parent (null).
+function qboTopLevelCustomer(customer) {
+if (!customer) return null;
+const fq = String(customer.FullyQualifiedName || '').trim();
+const own = String(customer.DisplayName || '').trim();
+if (!fq || fq.indexOf(':') === -1) return null;
+const top = fq.split(':')[0].trim();
+if (!top || top === own) return null;
+return top.slice(0, 200);
+}
 const BAD_DEBT_RE = /bad\s*debt|write[\s-]*off|uncollect/i;
 function qboCreditIsBadDebt(cm) {
 if (!cm) return false;
@@ -4887,6 +4905,9 @@ if (p.badDebt) { badDebt = true; if (p.date && (!badDebtAt || p.date > badDebtAt
 const item = {
 externalId: qboExtPrefix(conn) + inv.Id,
 customerName: (inv.CustomerRef && inv.CustomerRef.name) || (customer && customer.DisplayName) || 'QuickBooks customer',
+// The top-level QuickBooks customer this job / sub-customer belongs to, so
+// the dashboard can roll invoices up the way QuickBooks' A/R aging does.
+qboParent: qboTopLevelCustomer(customer),
 invoiceNumber: inv.DocNumber || null,
 amount: total,
 paidAmount: Math.max(0, round2(total - balance)),
@@ -5093,6 +5114,7 @@ await qboSaveConfig(env, conn, { cdcAt: startedAt, lastError: null }, { last_syn
 // Housekeeping that does not depend on change notifications: unapplied
 // payments and credit memos (hourly) and the open-balance sweep (daily).
 try { await qboUnappliedRefresh(env, conn); } catch (e) { console.log('QBO_UNAPPLIED_FAILED integration=' + conn.id + ' ' + (e && e.message)); }
+try { await qboParentRefresh(env, conn); } catch (e) { console.log('QBO_PARENTS_FAILED integration=' + conn.id + ' ' + (e && e.message)); }
 try { await qboBalanceSweepStep(env, conn); } catch (e) { console.log('QBO_SWEEP_FAILED integration=' + conn.id + ' ' + (e && e.message)); }
 }
 // Every open invoice in QuickBooks, compared with what we hold, once a day.
@@ -5167,21 +5189,69 @@ payments = (await qboQueryAll(env, conn, 'Payment', "TxnDate >= '" + since + "'"
 const memos = await qboQueryAll(env, conn, 'CreditMemo', "Balance > '0'");
 const rows = [];
 const prefix = qboExtPrefix(conn);
+// The top-level customer of every credit, so a credit sitting on one
+// sub-customer nets against invoices on its siblings the way the QuickBooks
+// aging does (an unapplied payment on "IG 001" offsets "IG008" under the same
+// parent).
+const parentOf = {};
+try {
+const custIds = payments.concat(memos).map(function (t) { return t.CustomerRef && t.CustomerRef.value; }).filter(Boolean);
+for (const c of await qboFetchByIds(env, conn, 'Customer', custIds)) parentOf[String(c.Id)] = qboTopLevelCustomer(c);
+} catch (e) { console.log('QBO_UNAPPLIED_PARENTS_FAILED integration=' + conn.id + ' ' + (e && e.message)); }
 for (const p of payments) {
 const amt = round2(p.UnappliedAmt);
 if (!(amt > 0)) continue;
-rows.push({ tenant_id: conn.tenant_id, integration_id: conn.id, external_id: prefix + 'UP' + p.Id, kind: 'payment', customer_name: String((p.CustomerRef && p.CustomerRef.name) || '').slice(0, 200), amount: amt,
+rows.push({ tenant_id: conn.tenant_id, integration_id: conn.id, external_id: prefix + 'UP' + p.Id, kind: 'payment', customer_name: String((p.CustomerRef && p.CustomerRef.name) || '').slice(0, 200), parent_name: parentOf[String(p.CustomerRef && p.CustomerRef.value)] || null, amount: amt,
 txn_date: p.TxnDate || null, reference: p.PaymentRefNum ? String(p.PaymentRefNum).slice(0, 80) : null, memo: p.PrivateNote ? String(p.PrivateNote).slice(0, 300) : null, total_amount: round2(p.TotalAmt), updated_at: new Date().toISOString() });
 }
 for (const cm of memos) {
 const amt = round2(cm.Balance);
 if (!(amt > 0)) continue;
-rows.push({ tenant_id: conn.tenant_id, integration_id: conn.id, external_id: prefix + 'UC' + cm.Id, kind: 'credit_memo', customer_name: String((cm.CustomerRef && cm.CustomerRef.name) || '').slice(0, 200), amount: amt,
+rows.push({ tenant_id: conn.tenant_id, integration_id: conn.id, external_id: prefix + 'UC' + cm.Id, kind: 'credit_memo', customer_name: String((cm.CustomerRef && cm.CustomerRef.name) || '').slice(0, 200), parent_name: parentOf[String(cm.CustomerRef && cm.CustomerRef.value)] || null, amount: amt,
 txn_date: cm.TxnDate || null, reference: cm.DocNumber ? String(cm.DocNumber).slice(0, 80) : null, memo: ((cm.CustomerMemo && cm.CustomerMemo.value) || cm.PrivateNote) ? String((cm.CustomerMemo && cm.CustomerMemo.value) || cm.PrivateNote).slice(0, 300) : null, total_amount: round2(cm.TotalAmt), updated_at: new Date().toISOString() });
 }
 await pgDelete(env, 'unapplied_credits', 'tenant_id=' + pgEq(conn.tenant_id) + '&integration_id=' + pgEq(conn.id));
 for (const r of rows.slice(0, 2000)) { try { await pgInsert(env, 'unapplied_credits', r); } catch (e) {} }
 await qboSaveConfig(env, conn, { unappliedAt: new Date().toISOString(), unappliedCount: rows.length });
+}
+// Daily: tag every invoice of a sub-customer with its top-level QuickBooks
+// customer (accounts.qbo_parent). New invoices get it on ingest; this covers
+// the ones imported before the column existed and customers re-parented in
+// QuickBooks. One PATCH per parent, in slices so a file with thousands of
+// jobs spreads over a few runs (cfg.parentsCursor carries the position).
+const QBO_PARENTS_EVERY_MS = 24 * 3600000;
+const QBO_PARENTS_PER_RUN = 120;
+async function qboParentRefresh(env, conn) {
+const cfg = conn.cfg || {};
+const cursor = cfg.parentsCursor || null;
+if (!cursor) {
+const last = cfg.parentsAt ? new Date(cfg.parentsAt).getTime() : 0;
+if (Date.now() - last < QBO_PARENTS_EVERY_MS) return;
+}
+const jobs = await qboQueryAll(env, conn, 'Customer', 'Job = true', 12);
+const byParent = {};
+for (const c of jobs) {
+const top = qboTopLevelCustomer(c);
+const own = String(c.DisplayName || '').trim();
+if (!top || !own) continue;
+(byParent[top] = byParent[top] || []).push(own);
+}
+const parents = Object.keys(byParent).sort();
+let i = cursor ? Math.max(0, parents.indexOf(cursor.parent)) : 0;
+let done = 0;
+const now = new Date().toISOString();
+for (; i < parents.length && done < QBO_PARENTS_PER_RUN; i++) {
+const parent = parents[i];
+for (const chunk of qboChunks(byParent[parent], 40)) {
+const names = chunk.map(function (n) { return '"' + String(n).replace(/"/g, '').replace(/\\/g, '') + '"'; }).join(',');
+try {
+await pgUpdate(env, 'accounts', 'tenant_id=' + pgEq(conn.tenant_id) + '&integration_id=' + pgEq(conn.id) + '&customer_name=in.(' + encodeURIComponent(names) + ')&or=(qbo_parent.is.null,qbo_parent.neq.' + encodeURIComponent('"' + parent.replace(/"/g, '') + '"') + ')', { qbo_parent: parent.slice(0, 200), updated_at: now });
+} catch (e) { console.log('QBO_PARENT_PATCH_FAILED integration=' + conn.id + ' ' + (e && e.message)); }
+done++;
+}
+}
+if (i < parents.length) await qboSaveConfig(env, conn, { parentsCursor: { parent: parents[i], at: now } });
+else await qboSaveConfig(env, conn, { parentsCursor: null, parentsAt: now, parentsCount: jobs.length });
 }
 // GET /api/accounts/unapplied - every unapplied payment and credit memo in
 // the company's QuickBooks files, by customer, for the accounts the user can see.
@@ -5194,7 +5264,7 @@ const byConn = {}; for (const c of conns) byConn[String(c.id)] = c;
 const departments = resolveDepartments(user.tenant_departments);
 return json({ ok: true, rows: rows.map(function (r) {
 const c = byConn[String(r.integration_id)];
-return { id: r.id, customerName: r.customer_name, kind: r.kind, amount: Number(r.amount || 0), totalAmount: r.total_amount == null ? null : Number(r.total_amount), date: r.txn_date, reference: r.reference, memo: r.memo,
+return { id: r.id, customerName: r.customer_name, parentName: r.parent_name || null, kind: r.kind, amount: Number(r.amount || 0), totalAmount: r.total_amount == null ? null : Number(r.total_amount), date: r.txn_date, reference: r.reference, memo: r.memo,
 file: c ? qboConnOfficeLabel(c) : null, office: c ? officeSlugOf(qboConnOfficeLabel(c)) : null, department: c ? (c.cfg.department || null) : null, departmentLabel: c && c.cfg.department ? (departments[c.cfg.department] || null) : null, company: c ? (c.cfg.companyName || null) : null };
 }) });
 }
@@ -8576,6 +8646,7 @@ pa: !!a.pa,
 lastDayOnSite: a.last_day_on_site || null,
 externalId: a.external_id,
 name: a.customer_name,
+qboParent: a.qbo_parent || null,
 meta: a.meta,
 payer: a.payer,
 contact: a.contact,
@@ -11451,8 +11522,23 @@ async function handleMe(request, env) {
     requireOwnSender: requiresOwnSender(user),
     sender: await senderStatusFor(env, user),
     integrationConnected: await tenantHasConnectedIntegration(env, user.tenant_id),
+    files: await meAccountingFiles(env, user),
     billing: await meBillingInfo(env, user)
   });
+}
+
+// Every QuickBooks / IES company file connected to the workspace, with the
+// city key its invoices are filed under, so the dashboard can offer a filter
+// by file (Greg: "filter by IES file") instead of only by business or city.
+async function meAccountingFiles(env, user) {
+  try {
+    const conns = await qboLoadConns(env, 'tenant_id=' + pgEq(user.tenant_id));
+    const departments = resolveDepartments(user.tenant_departments);
+    return conns.filter(function (c) { return c.status === 'connected' || c.status === 'importing'; }).map(function (c) {
+      const label = qboConnOfficeLabel(c);
+      return { id: c.id, key: officeSlugOf(label) || null, name: c.cfg.companyName || label || ('File ' + c.id), department: c.cfg.department || null, departmentLabel: c.cfg.department ? (departments[c.cfg.department] || null) : null };
+    }).filter(function (f) { return f.key; });
+  } catch (e) { return []; }
 }
 
 // Billing block for /api/me: how the dashboard knows to raise the
