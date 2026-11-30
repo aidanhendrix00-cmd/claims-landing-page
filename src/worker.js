@@ -7872,6 +7872,16 @@ if (last && last.received_at) return new Date(new Date(last.received_at).getTime
 } catch (e) {}
 return new Date(Date.now() - 2 * 86400000);
 }
+// A message clAIms sent itself (its own <clms-...> Message-ID, or one
+// recorded on a thread as ours) is never a customer reply - even when it
+// landed in this inbox because the user sent it to their own address.
+function inboundIsOurs(threads, messageId) {
+const id = String(messageId || '').trim();
+if (!id) return false;
+if (/^<clms-/i.test(id)) return true;
+for (const t of threads) { if (t.first_message_id === id || t.last_message_id === id) return true; }
+return false;
+}
 // Which clAIms thread (if any) an inbox message belongs to.
 function inboundMatch(threads, mb, providerThreadId, headerIds) {
 const ids = {}; (headerIds || []).forEach(function (id) { ids[id] = true; });
@@ -7923,7 +7933,10 @@ return true;
 }
 async function inboundSweepGmail(env, mb, token, threads) {
 const since = await inboundSince(env, mb);
-const q = 'in:inbox -from:me after:' + Math.floor(since.getTime() / 1000);
+// Every inbox message on a clAIms thread counts, including ones the user
+// sent to themselves (a customer contact that is their own address, or a
+// test): only messages clAIms itself sent are left out, by their Message-ID.
+const q = 'in:inbox after:' + Math.floor(since.getTime() / 1000);
 const lr = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=60&q=' + encodeURIComponent(q), { headers: { 'Authorization': 'Bearer ' + token } });
 if (!lr.ok) { console.log('INBOUND_LIST_FAILED google ' + lr.status); return 0; }
 const list = (await lr.json()).messages || [];
@@ -7933,6 +7946,8 @@ if (await inboundAlreadySeen(env, mb, m.id)) continue;
 const mr = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/' + m.id + '?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=Message-ID&metadataHeaders=In-Reply-To&metadataHeaders=References', { headers: { 'Authorization': 'Bearer ' + token } });
 if (!mr.ok) continue;
 const meta = await mr.json();
+const ownId = messageIdsIn(gmailHeader(meta, 'Message-ID'))[0] || null;
+if (inboundIsOurs(threads, ownId)) continue;
 const headerIds = messageIdsIn(gmailHeader(meta, 'In-Reply-To') + ' ' + gmailHeader(meta, 'References'));
 const thread = inboundMatch(threads, mb, meta.threadId, headerIds);
 if (!thread) continue;
@@ -7959,7 +7974,7 @@ const list = (await lr.json()).value || [];
 let handled = 0;
 for (const m of list) {
 const fromAddr = m.from && m.from.emailAddress ? String(m.from.emailAddress.address || '') : '';
-if (fromAddr && fromAddr.toLowerCase() === String(mb.email).toLowerCase()) continue;
+if (inboundIsOurs(threads, m.internetMessageId)) continue;
 if (await inboundAlreadySeen(env, mb, m.id)) continue;
 const hdrs = (m.internetMessageHeaders || []).filter(function (h) { return /^(in-reply-to|references)$/i.test(h.name || ''); }).map(function (h) { return h.value; }).join(' ');
 const thread = inboundMatch(threads, mb, m.conversationId, messageIdsIn(hdrs));
