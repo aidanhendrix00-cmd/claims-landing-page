@@ -3661,24 +3661,24 @@ async function loadRealAccountsNow(){
         const synced = !!a.externalId;
         const cap = synced ? +Number(a.paidAmount || 0).toFixed(2) : Infinity;
         // A payment dated after today is post-dated (a check or ACH entered
-        // with its future clearing date). The accounting system has already
-        // applied it, so the invoice carries the balance QuickBooks reports
-        // (closed when it is closed there - the A/R aging in both systems
-        // agrees) and the payment is listed under the day it is dated. The
-        // badge still says it is post-dated. A row with no date is never listed.
+        // with its future clearing date). Until that date arrives it is not
+        // money received: it does not reduce the balance, is not listed under
+        // Collected and is in no KPI or total. The invoice keeps its open
+        // balance with a POST-DATED PAYMENT badge, and on the payment date the
+        // next load counts it like any other payment. A row with no date is
+        // never listed.
         const todayDay = localDay();
         let running = 0, postDatedTotal = 0, postDatedOn = null;
         rows.forEach(function(r){
           const amt = Number(r.amount || 0);
           if (!(amt > 0)) return;
-          if (synced && running + amt > cap + 0.005) return;
+          if (synced && running + postDatedTotal + amt > cap + 0.005) return;
           const rowDay = dayOf(r.deposited_on || r.created_at);
           if (!rowDay) return;
-          const postDated = rowDay > todayDay;
-          if (postDated) { postDatedTotal = +(postDatedTotal + amt).toFixed(2); if (!postDatedOn || rowDay < postDatedOn) postDatedOn = rowDay; }
+          if (rowDay > todayDay) { postDatedTotal = +(postDatedTotal + amt).toFixed(2); if (!postDatedOn || rowDay < postDatedOn) postDatedOn = rowDay; return; }
           running = +(running + amt).toFixed(2);
           paymentsLog.push({
-            postDated: postDated,
+            postDated: false,
             id: 'p' + r.id,
             invoiceId: inv.id,
             invoiceName: inv.name,
@@ -3705,8 +3705,14 @@ async function loadRealAccountsNow(){
         // Anything the accounting system counts as paid that is not itemised
         // above (older records, or a balance the CRM reported in bulk) still
         // belongs in Collected, dated to the payment date it gave us.
+        if (postDatedTotal > 0.005) {
+          inv.postDatedAmount = postDatedTotal; inv.postDatedOn = postDatedOn;
+          // The accounting system already applied the post-dated payment; take
+          // it back out so the balance stays open here until the payment date.
+          inv.amountPaid = Math.max(0, +(inv.amountPaid - postDatedTotal).toFixed(2));
+          if (inv.jobStatus === 'paid' && inv.amount - inv.amountPaid > 0.005) inv.jobStatus = (a.jobStatus && a.jobStatus !== 'paid') ? a.jobStatus : 'in_ar';
+        }
         if (inv.amountPaid + 0.005 < running) inv.amountPaid = running;
-        if (postDatedTotal > 0.005) { inv.postDatedAmount = postDatedTotal; inv.postDatedOn = postDatedOn; }
         const unitemised = +(inv.amountPaid - running).toFixed(2);
         if (unitemised > 0.005) {
           paymentsLog.push({
@@ -4774,12 +4780,11 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
   // Collected, Escalations and the invoice drawer so nothing is missed.
   // A post-dated payment on file that covers the open balance: the invoice
   // stays open until the payment date, and nobody should be chasing it.
-  // A post-dated payment on file that covers what was open: QuickBooks already
-  // applied it, so the invoice carries its closed balance (the aging agrees in
-  // both systems); the badge says the money is dated ahead, and no follow-up
-  // goes out for an invoice whose open balance is covered by one.
+  // A post-dated payment on file that covers the open balance: the invoice
+  // stays open (and in A/R) until the payment date, the badge says the money
+  // is dated ahead, and no follow-up goes out for it in the meantime.
   function paymentPending(inv){ return !!(inv && Number(inv.postDatedAmount || 0) > 0.005 && balanceDue(inv) <= Number(inv.postDatedAmount) + 0.005); }
-  function postDatedTitle(inv){ return 'A payment of $' + Number(inv.postDatedAmount).toLocaleString(undefined,{minimumFractionDigits:2}) + ' is entered in QuickBooks dated ' + fmtDate(inv.postDatedOn) + '. QuickBooks has applied it, so the balance here matches QuickBooks; it is listed under Collected on that day.'; }
+  function postDatedTitle(inv){ return 'A payment of $' + Number(inv.postDatedAmount).toLocaleString(undefined,{minimumFractionDigits:2}) + ' is entered in QuickBooks dated ' + fmtDate(inv.postDatedOn) + '. It is not counted until that date: the balance stays open here and the payment appears under Collected on ' + fmtDate(inv.postDatedOn) + '. No follow-up goes out while it covers the balance.'; }
   function escalationFlags(inv){
     const f = [];
     if (isSensitive(inv)) f.push({ cls: 'sensitive', text: 'SENSITIVE', title: sensitiveTitle(inv) });
