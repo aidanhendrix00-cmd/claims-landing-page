@@ -7889,12 +7889,19 @@ if (!info) return false;
 // always carries an In-Reply-To (a first follow-up has none), and a reply
 // written by a person never points at a clAIms-generated <clms-...> id,
 // because the provider rewrote that id before anyone else saw it.
+if (info.claimsSent) return true;
 if (info.providerMessageId) { for (const t of threads) { if (t.last_provider_message_id && String(t.last_provider_message_id) === String(info.providerMessageId)) return true; } }
 const fromSelf = !!(info.from && info.mailboxEmail && String(info.from).toLowerCase().indexOf(String(info.mailboxEmail).toLowerCase()) !== -1);
 if (fromSelf) {
 const inReplyTo = String(info.inReplyTo || '').trim();
 if (!inReplyTo && !String(info.references || '').trim()) return true;
 if (/^<clms-/i.test(inReplyTo)) return true;
+// A clAIms send replies to the id clAIms itself recorded as the thread's
+// latest message (its own <clms-...> id or a logged customer reply), and
+// every such id is in references_list. A person replying to a clAIms send
+// from the same mailbox replies to the provider-rewritten id instead,
+// which clAIms never recorded.
+for (const t of threads) { if (Array.isArray(t.references_list) && t.references_list.indexOf(inReplyTo) !== -1) return true; }
 }
 return false;
 }
@@ -7959,11 +7966,11 @@ const list = (await lr.json()).messages || [];
 let handled = 0;
 for (const m of list) {
 if (await inboundAlreadySeen(env, mb, m.id)) continue;
-const mr = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/' + m.id + '?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=Message-ID&metadataHeaders=In-Reply-To&metadataHeaders=References', { headers: { 'Authorization': 'Bearer ' + token } });
+const mr = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/' + m.id + '?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=Message-ID&metadataHeaders=In-Reply-To&metadataHeaders=References&metadataHeaders=X-Claims-Sent', { headers: { 'Authorization': 'Bearer ' + token } });
 if (!mr.ok) continue;
 const meta = await mr.json();
 const ownId = messageIdsIn(gmailHeader(meta, 'Message-ID'))[0] || null;
-if (inboundIsOurs(threads, ownId, { providerMessageId: m.id, from: gmailHeader(meta, 'From'), mailboxEmail: mb.email, inReplyTo: messageIdsIn(gmailHeader(meta, 'In-Reply-To'))[0] || '', references: gmailHeader(meta, 'References') })) continue;
+if (inboundIsOurs(threads, ownId, { providerMessageId: m.id, claimsSent: !!gmailHeader(meta, 'X-Claims-Sent'), from: gmailHeader(meta, 'From'), mailboxEmail: mb.email, inReplyTo: messageIdsIn(gmailHeader(meta, 'In-Reply-To'))[0] || '', references: gmailHeader(meta, 'References') })) continue;
 const headerIds = messageIdsIn(gmailHeader(meta, 'In-Reply-To') + ' ' + gmailHeader(meta, 'References'));
 const thread = inboundMatch(threads, mb, meta.threadId, headerIds);
 if (!thread) continue;
@@ -7991,7 +7998,7 @@ let handled = 0;
 for (const m of list) {
 const fromAddr = m.from && m.from.emailAddress ? String(m.from.emailAddress.address || '') : '';
 const hdrOf = function (name) { return (m.internetMessageHeaders || []).filter(function (h) { return String(h.name || '').toLowerCase() === name; }).map(function (h) { return h.value; }).join(' '); };
-if (inboundIsOurs(threads, m.internetMessageId, { providerMessageId: m.id, from: fromAddr, mailboxEmail: mb.email, inReplyTo: messageIdsIn(hdrOf('in-reply-to'))[0] || '', references: hdrOf('references') })) continue;
+if (inboundIsOurs(threads, m.internetMessageId, { providerMessageId: m.id, claimsSent: !!hdrOf('x-claims-sent'), from: fromAddr, mailboxEmail: mb.email, inReplyTo: messageIdsIn(hdrOf('in-reply-to'))[0] || '', references: hdrOf('references') })) continue;
 if (await inboundAlreadySeen(env, mb, m.id)) continue;
 const hdrs = (m.internetMessageHeaders || []).filter(function (h) { return /^(in-reply-to|references)$/i.test(h.name || ''); }).map(function (h) { return h.value; }).join(' ');
 const thread = inboundMatch(threads, mb, m.conversationId, messageIdsIn(hdrs));
@@ -8102,7 +8109,9 @@ if (mailbox.provider === 'google') {
 // Our own Message-ID plus In-Reply-To / References (and Gmail's threadId
 // when this mailbox started the thread) keep follow-ups in one conversation.
 const messageId = newMessageId(mailbox.email);
-const headers = { 'Message-ID': messageId };
+// Gmail replaces Message-ID on API sends, so the inbox sweep cannot rely on
+// it to recognise this message as clAIms' own. X-Claims-Sent survives.
+const headers = { 'Message-ID': messageId, 'X-Claims-Sent': messageId };
 if (th && th.inReplyTo) { headers['In-Reply-To'] = th.inReplyTo; headers['References'] = (th.references || []).concat([th.inReplyTo]).filter(function (v, i, a) { return v && a.indexOf(v) === i; }).join(' '); }
 const mime = buildMimeMessage(opts.fromName || mailbox.email, mailbox.email, opts.to, opts.subject, opts.html, opts.cc, opts.attachments, headers);
 const payload = { raw: base64UrlEncode(new TextEncoder().encode(mime)) };
@@ -8125,7 +8134,7 @@ if (mailbox.provider === 'microsoft') {
 const gh = { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' };
 const toRecipients = (Array.isArray(opts.to) ? opts.to : [opts.to]).map(function (a) { return { emailAddress: { address: a } }; });
 const ccRecipients = (opts.cc || []).map(function (a) { return { emailAddress: { address: a } }; });
-const fields = { subject: opts.subject, body: { contentType: 'HTML', content: opts.html }, toRecipients: toRecipients, ccRecipients: ccRecipients };
+const fields = { subject: opts.subject, body: { contentType: 'HTML', content: opts.html }, toRecipients: toRecipients, ccRecipients: ccRecipients, internetMessageHeaders: [{ name: 'x-claims-sent', value: newMessageId(mailbox.email) }] };
 let draft = null;
 if (th && th.providerMessageId) {
 const rr = await fetch('https://graph.microsoft.com/v1.0/me/messages/' + encodeURIComponent(th.providerMessageId) + '/createReply', { method: 'POST', headers: gh, body: '{}' });
