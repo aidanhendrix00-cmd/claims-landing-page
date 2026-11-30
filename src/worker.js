@@ -7875,11 +7875,27 @@ return new Date(Date.now() - 2 * 86400000);
 // A message clAIms sent itself (its own <clms-...> Message-ID, or one
 // recorded on a thread as ours) is never a customer reply - even when it
 // landed in this inbox because the user sent it to their own address.
-function inboundIsOurs(threads, messageId) {
+function inboundIsOurs(threads, messageId, info) {
 const id = String(messageId || '').trim();
-if (!id) return false;
+if (id) {
 if (/^<clms-/i.test(id)) return true;
 for (const t of threads) { if (t.first_message_id === id || t.last_message_id === id) return true; }
+}
+if (!info) return false;
+// Gmail and Outlook replace the Message-ID on mail sent through their APIs,
+// so clAIms' own send can come back under an id it never generated. It is
+// still recognisable: the mailbox's provider id for it was recorded on the
+// thread; and when it came from the mailbox's own address, a real reply
+// always carries an In-Reply-To (a first follow-up has none), and a reply
+// written by a person never points at a clAIms-generated <clms-...> id,
+// because the provider rewrote that id before anyone else saw it.
+if (info.providerMessageId) { for (const t of threads) { if (t.last_provider_message_id && String(t.last_provider_message_id) === String(info.providerMessageId)) return true; } }
+const fromSelf = !!(info.from && info.mailboxEmail && String(info.from).toLowerCase().indexOf(String(info.mailboxEmail).toLowerCase()) !== -1);
+if (fromSelf) {
+const inReplyTo = String(info.inReplyTo || '').trim();
+if (!inReplyTo && !String(info.references || '').trim()) return true;
+if (/^<clms-/i.test(inReplyTo)) return true;
+}
 return false;
 }
 // Which clAIms thread (if any) an inbox message belongs to.
@@ -7947,7 +7963,7 @@ const mr = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/
 if (!mr.ok) continue;
 const meta = await mr.json();
 const ownId = messageIdsIn(gmailHeader(meta, 'Message-ID'))[0] || null;
-if (inboundIsOurs(threads, ownId)) continue;
+if (inboundIsOurs(threads, ownId, { providerMessageId: m.id, from: gmailHeader(meta, 'From'), mailboxEmail: mb.email, inReplyTo: messageIdsIn(gmailHeader(meta, 'In-Reply-To'))[0] || '', references: gmailHeader(meta, 'References') })) continue;
 const headerIds = messageIdsIn(gmailHeader(meta, 'In-Reply-To') + ' ' + gmailHeader(meta, 'References'));
 const thread = inboundMatch(threads, mb, meta.threadId, headerIds);
 if (!thread) continue;
@@ -7974,7 +7990,8 @@ const list = (await lr.json()).value || [];
 let handled = 0;
 for (const m of list) {
 const fromAddr = m.from && m.from.emailAddress ? String(m.from.emailAddress.address || '') : '';
-if (inboundIsOurs(threads, m.internetMessageId)) continue;
+const hdrOf = function (name) { return (m.internetMessageHeaders || []).filter(function (h) { return String(h.name || '').toLowerCase() === name; }).map(function (h) { return h.value; }).join(' '); };
+if (inboundIsOurs(threads, m.internetMessageId, { providerMessageId: m.id, from: fromAddr, mailboxEmail: mb.email, inReplyTo: messageIdsIn(hdrOf('in-reply-to'))[0] || '', references: hdrOf('references') })) continue;
 if (await inboundAlreadySeen(env, mb, m.id)) continue;
 const hdrs = (m.internetMessageHeaders || []).filter(function (h) { return /^(in-reply-to|references)$/i.test(h.name || ''); }).map(function (h) { return h.value; }).join(' ');
 const thread = inboundMatch(threads, mb, m.conversationId, messageIdsIn(hdrs));
