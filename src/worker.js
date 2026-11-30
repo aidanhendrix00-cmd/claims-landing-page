@@ -4524,10 +4524,11 @@ if (integration.status !== 'connected') return json({ ok: false, error: 'That in
 // Native QuickBooks connection: actually pull from QuickBooks now.
 const qboConn = (await qboLoadConns(env, 'id=' + pgEq(integration.id)))[0];
 if (qboConn) {
-const run = await qboRunStep(env, qboConn, {});
+const run = await qboRunStep(env, qboConn, { force: true });
 const fresh = (await qboLoadConns(env, 'id=' + pgEq(integration.id)))[0] || qboConn;
 if (fresh.cfg.needsReconnect) return json({ ok: false, error: fresh.cfg.lastError || 'QuickBooks needs to be reconnected.' }, 409);
 if (run.held) return json({ ok: false, error: 'Access on hold due to no payment.' }, 402);
+if (run.error && fresh.cfg.throttledUntil) return json({ ok: false, error: fresh.cfg.lastError || 'QuickBooks has blocked reads for this month; syncing resumes when the limit resets.' }, 429);
 const qbCount = await pgCount(env, 'accounts', 'tenant_id=' + pgEq(user.tenant_id));
 const stillImporting = !!(fresh.cfg.import && fresh.cfg.import.phase !== 'done');
 return json({ ok: true, provider: integration.provider, lastSyncedAt: fresh.last_synced_at, accountsInSync: qbCount,
@@ -5057,7 +5058,14 @@ await qboSaveConfig(env, conn, { import: imp });
 }
 }
 // Everything that changed since the last pull, in one call.
-async function qboCdcStep(env, conn) {
+// How often the change feed is polled per company file. Intuit's webhook
+// already triggers a pull the moment an invoice, payment or customer
+// changes, so the poll is a safety net, not the delivery path - and every
+// poll is a metered read against the app's monthly allowance (10 files
+// polled every minute burned the Builder tier's 500,000 calls by Nov 30).
+const QBO_CDC_POLL_MS = 10 * 60000;
+async function qboCdcStep(env, conn, opts) {
+opts = opts || {};
 // A change batch too big for one step is worked through across steps.
 if (conn.cfg.cdcPending) return qboCdcDrain(env, conn);
 const startedAt = new Date().toISOString();
@@ -5065,6 +5073,15 @@ const since = conn.cfg.cdcAt ? new Date(conn.cfg.cdcAt) : null;
 if (!since || Date.now() - since.getTime() > QBO_CDC_MAX_DAYS * 86400000) {
 await qboSaveConfig(env, conn, qboStartImport(conn.cfg));
 return qboImportStep(env, conn);
+}
+if (!opts.force && Date.now() - since.getTime() < QBO_CDC_POLL_MS) {
+// Not due yet: only the self-timed housekeeping (hourly credits, daily
+// sweep and parent tags), which costs nothing when nothing is due.
+if (conn.cfg.throttledUntil) await qboSaveConfig(env, conn, { throttledUntil: null });
+try { await qboUnappliedRefresh(env, conn); } catch (e) { console.log('QBO_UNAPPLIED_FAILED integration=' + conn.id + ' ' + (e && e.message)); }
+try { await qboParentRefresh(env, conn); } catch (e) { console.log('QBO_PARENTS_FAILED integration=' + conn.id + ' ' + (e && e.message)); }
+try { await qboBalanceSweepStep(env, conn); } catch (e) { console.log('QBO_SWEEP_FAILED integration=' + conn.id + ' ' + (e && e.message)); }
+return;
 }
 // Two minutes of overlap so nothing slips between runs; re-reading is harmless.
 const changedSince = new Date(since.getTime() - 120000).toISOString();
@@ -5110,7 +5127,7 @@ const invoices = Object.keys(liveInvoices).map(function (k) { return liveInvoice
 const fetched = await qboFetchByIds(env, conn, 'Invoice', Object.keys(toRead));
 await qboIngestInvoices(env, conn, invoices.concat(fetched));
 await qboMarkInvoicesDeleted(env, conn, deletedInvoices);
-await qboSaveConfig(env, conn, { cdcAt: startedAt, lastError: null }, { last_synced_at: new Date().toISOString() });
+await qboSaveConfig(env, conn, { cdcAt: startedAt, lastError: null, throttledUntil: null }, { last_synced_at: new Date().toISOString() });
 // Housekeeping that does not depend on change notifications: unapplied
 // payments and credit memos (hourly) and the open-balance sweep (daily).
 try { await qboUnappliedRefresh(env, conn); } catch (e) { console.log('QBO_UNAPPLIED_FAILED integration=' + conn.id + ' ' + (e && e.message)); }
@@ -5300,6 +5317,10 @@ opts = opts || {};
 if (!conn || conn.status !== 'connected' || conn.cfg.needsReconnect || !qboConfigured(env) || qboEnvMismatch(env, conn)) return { ran: false };
 const hold = await integrationBillingHold(env, conn.tenant_id);
 if (hold) return { ran: false, held: true };
+// Intuit's monthly read cap (Builder tier: 500,000 CorePlus calls) blocks
+// every read with a 429 until the month rolls over. Once we have seen that,
+// no step runs until the back-off passes - the calls would only fail.
+if (!opts.force && conn.cfg.throttledUntil && new Date(conn.cfg.throttledUntil).getTime() > Date.now()) return { ran: false, throttled: true };
 if (!(await qboAcquireLock(env, conn))) return { ran: false, busy: true };
 try {
 // Housekeeping left by the connect step (demo rows, the previous company's
@@ -5313,7 +5334,7 @@ const importing = conn.cfg.import && conn.cfg.import.phase !== 'done';
 if (importing) {
 await qboImportStep(env, conn);
 } else if (opts.cdc !== false) {
-await qboCdcStep(env, conn);
+await qboCdcStep(env, conn, { force: !!opts.force });
 }
 // More to do? Hand the next step to a fresh invocation (its own request budget).
 if (conn.cfg.import && conn.cfg.import.phase !== 'done' && opts.chain !== false) qboContinue(env, conn, opts.ctx);
@@ -5321,7 +5342,17 @@ return { ran: true };
 } catch (e) {
 if (!e.qboAuth) {
 console.log('QBO_SYNC_FAILED integration=' + conn.id + ' ' + (e && e.message));
-try { await qboSaveConfig(env, conn, { lastError: 'Last sync hit a problem talking to QuickBooks; it will retry automatically.' }); } catch (e2) {}
+const monthlyCap = e && e.status === 429 && /monthly limit|ThrottleExceeded/i.test(String(e.body || e.message || ''));
+try {
+if (monthlyCap) {
+// Reads are blocked until Intuit's monthly counter resets: stop polling
+// for an hour at a time (the next hour's attempt notices when it clears)
+// and say so on the Integrations tab instead of "a problem".
+await qboSaveConfig(env, conn, { throttledUntil: new Date(Date.now() + 3600000).toISOString(), lastError: 'QuickBooks has blocked reads for this month (Intuit app plan limit reached). Syncing resumes automatically when the limit resets.' });
+} else {
+await qboSaveConfig(env, conn, { lastError: 'Last sync hit a problem talking to QuickBooks; it will retry automatically.' });
+}
+} catch (e2) {}
 }
 return { ran: false, error: true };
 } finally {
@@ -5707,7 +5738,7 @@ const conns = await qboLoadConns(env, 'status=' + pgEq('connected'));
 // Pull the changed company's updates now (one or two companies fit one
 // invocation's request budget); a bigger burst is left to the minute sweep.
 const hit = conns.filter(function (conn) { return !!realms[String(conn.cfg.realmId)]; }).slice(0, 2);
-for (const conn of hit) { await qboRunStep(env, conn, { ctx: ctx, chain: false }); }
+for (const conn of hit) { await qboRunStep(env, conn, { ctx: ctx, chain: false, force: true }); }
 })();
 if (ctx && ctx.waitUntil) ctx.waitUntil(work); else await work;
 return new Response('ok', { status: 200 });
