@@ -4118,14 +4118,15 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
       const openTot = groups.reduce(function(a, g){ return a + g.openTotal; }, 0);
       items = [
         { label: 'Accounts with a balance', value: groups.length.toLocaleString(), sub: open.length.toLocaleString() + ' open invoices' + (claimsOps() && acctRollup() ? ', rolled up to the QuickBooks customer' : '') },
-        { label: 'Open balance', value: money0(openTot), sub: 'open invoices across those accounts' },
+        { label: claimsOps() ? 'Open invoices' : 'Open balance', value: claimsOps() ? money2(openTot) : money0(openTot), sub: claimsOps() ? 'gross open invoice balances before credits' : 'open invoices across those accounts' },
         { label: 'Average account age', value: avgAge + 'd', sub: over60.length + ' account' + (over60.length === 1 ? '' : 's') + ' averaging 60+ days', cls: over60.length ? 'up' : '' }
       ];
       if (claimsOps()) {
         const u = (state.unapplied || []).filter(creditInScope); const t = u.reduce(function(a, x){ return a + Number(x.amount || 0); }, 0);
-        const creditOnly = allGroups.filter(function(g){ return g.creditOnly; });
-        items.push({ label: 'Unapplied payments & credit memos', value: money0(t), sub: u.filter(function(x){ return x.kind === 'payment'; }).length + ' payments, ' + u.filter(function(x){ return x.kind !== 'payment'; }).length + ' credit memos, not applied in QuickBooks', title: 'Money QuickBooks holds for customers that is not applied to any invoice; netted against the balances below' });
-        items.push({ label: 'A/R net of credits', value: money0(openTot - t), sub: 'ties to the QuickBooks / IES A/R aging total' + (creditOnly.length ? ' - ' + creditOnly.length + ' customer' + (creditOnly.length === 1 ? '' : 's') + ' with a credit balance and nothing open' : ''), title: 'Open invoices less unapplied payments and credit memos, the same way the QuickBooks aging summary totals' });
+        const applied = groups.reduce(function(a, g){ return a + (g.creditApplied || 0); }, 0);
+        const netTot = groups.reduce(function(a, g){ return a + (g.netTotal || 0); }, 0);
+        items.splice(2, 0, { label: 'Total A/R outstanding', value: money2(netTot), sub: money2(openTot) + ' open invoices \u2212 ' + money2(applied) + ' credits netted', title: 'Open invoices less the unapplied payments and credit memos QuickBooks holds for those customers, never below zero per account. This is the figure the QuickBooks / IES A/R aging ties to.' });
+        items.push({ label: 'Unapplied payments & credit memos', value: money2(t), sub: u.filter(function(x){ return x.kind === 'payment'; }).length + ' payments, ' + u.filter(function(x){ return x.kind !== 'payment'; }).length + ' credit memos in QuickBooks; ' + money2(Math.max(0, t - applied)) + ' not against any open invoice', title: 'Money QuickBooks holds for customers that is not applied to any invoice. The part that offsets open invoices is netted in Total A/R outstanding; the rest stays on the Unapplied Payments & Credit Memos tab and is flagged on the account' });
       }
       else { const pc = open.filter(isPartiallyPaid).length; items.push({ label: 'Partially paid', value: pc.toLocaleString(), sub: 'open invoices with a payment on them' }); }
     } else if (name === 'sheet') {
@@ -4135,7 +4136,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
       const over90 = open.filter(function(i){ return agingDays(i) > 90; });
       items = [
         { label: 'Open invoices', value: open.length.toLocaleString(), sub: accountGroups(false).filter(function(g){ return g.openCount > 0; }).length + ' accounts' },
-        { label: 'Open balance', value: money0(openBal), sub: 'total A/R on the ledger' },
+        { label: 'Open balance', value: claimsOps() ? money2(openBal) : money0(openBal), sub: 'total A/R on the ledger' },
         { label: 'Expected this week', value: money0(dueWeek.reduce(function(a, i){ return a + balanceDue(i); }, 0)), sub: dueWeek.length + ' invoice' + (dueWeek.length === 1 ? '' : 's') + ' with a projected payment date this week' },
         { label: 'Past 30 days', value: money0(over30.reduce(function(a, i){ return a + balanceDue(i); }, 0)), sub: over30.length + ' invoices · ' + money0(over90.reduce(function(a, i){ return a + balanceDue(i); }, 0)) + ' past 90', cls: over90.length ? 'up' : '' }
       ];
@@ -4187,7 +4188,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
       const { start, end } = monthRange();
       const colMonth = state.paymentsLog.filter(function(pp){ return dateInRange(pp.paidDate, start, end) && paymentPassesFilters(pp); });
       items = [
-        { label: 'Open balance', value: money0(openBal), sub: open.length.toLocaleString() + ' open invoices' },
+        { label: 'Open balance', value: claimsOps() ? money2(openBal) : money0(openBal), sub: open.length.toLocaleString() + ' open invoices' },
         { label: 'Accounts with a balance', value: accountGroups(false).filter(function(g){ return g.openCount > 0; }).length.toLocaleString(), sub: 'in the current scope' },
         { label: 'Collected — ' + monthLabel(), value: money0(colMonth.reduce(function(a, pp){ return a + Number(pp.amount || 0); }, 0)), sub: colMonth.length + ' payments' }
       ];
@@ -5773,7 +5774,7 @@ function todoRowHTML(item, num, priority){
     const listOwed = agingShow !== 'all' ? listRows.reduce((s,i) => s + balanceDue(i), 0) : totalOwed;
     summaryEl.innerHTML = `<span><b>${listRows.length}</b> ${agingShow === 'partial' ? 'partially paid account' : (agingShow !== 'all' ? (STATUS_SHOW_LABELS[agingShow] || '').replace(/\s*\(.*$/, '').toLowerCase() + ' account' : 'account')}${listRows.length===1?'':'s'} with a balance</span>` +
       `<span>Total owed <b>${money2(listOwed)}</b></span>` +
-      (claimsOps() && agingShow === 'all' ? (function(){ const cr = (state.unapplied || []).filter(creditInScope); const t = cr.reduce(function(a, u){ return a + Number(u.amount || 0); }, 0); return t > 0.005 ? `<span title="Unapplied payments and credit memos QuickBooks holds for these customers; the QuickBooks / IES A/R aging nets them, so this is the figure that ties to it">Less unapplied credits <b>${money2(t)}</b> = A/R net <b>${money2(listOwed - t)}</b></span>` : ''; })() : '') +
+      (claimsOps() && agingShow === 'all' ? (function(){ const t = accountGroups(false).reduce(function(a, g){ return a + (g.creditApplied || 0); }, 0); return t > 0.005 ? `<span title="Unapplied payments and credit memos QuickBooks holds for these customers, netted against their open invoices and never below zero per account; this is the figure the QuickBooks / IES A/R aging ties to">Less credits netted <b>${money2(t)}</b> = Total A/R outstanding <b>${money2(listOwed - t)}</b></span>` : ''; })() : '') +
       `<span>Average age <b>${avgAge}</b> days</span>` +
       (partialCount && agingShow !== 'partial' ? `<span><b>${partialCount}</b> partially paid</span>` : '') +
       (claimsOps() ? `<span style="margin-left:auto;">Show <select onchange="setAgingShow(this.value)">` + statusShowOptionsHTML(agingShow, 'All open balances') + `</select></span>` : '') +
@@ -6880,7 +6881,7 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
   // team switches the toggle off to see each job on its own row.
   function acctRollup(){ if(!claimsOps()) return false; const f = acctsFilters(); return f.rollup !== false; }
   function acctGroupName(inv){ return (acctRollup() && inv.qboParent) ? inv.qboParent : inv.name; }
-  function newAcctGroup(k, name){ return { key: k, name: name, invoices: [], subs: {}, openCount: 0, openTotal: 0, invoiced: 0, biz: {}, cities: {}, lastContact: '', contact: '', contactEmail: '', ageSum: 0, ageN: 0, escalated: 0, dnc: 0, newest: '', oldest: '', credits: [], creditTotal: 0, netTotal: 0, creditOnly: false }; }
+  function newAcctGroup(k, name){ return { key: k, name: name, invoices: [], subs: {}, openCount: 0, openTotal: 0, invoiced: 0, biz: {}, cities: {}, lastContact: '', contact: '', contactEmail: '', ageSum: 0, ageN: 0, escalated: 0, dnc: 0, newest: '', oldest: '', credits: [], creditTotal: 0, creditApplied: 0, creditExcess: 0, netTotal: 0 }; }
   // Groups every invoice (optionally including paid ones) by account - the
   // customer name, or the top-level QuickBooks customer when rolled up - and
   // attaches the customer's unapplied payments and credit memos. A customer
@@ -6910,39 +6911,39 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
       if(isSensitive(inv)) g.sensitive = (g.sensitive || 0) + 1;
       if(isBadDebt(inv)) g.badDebt = (g.badDebt || 0) + 1;
     });
+    // A/R is open invoices. Credits QuickBooks holds for a customer net
+    // against that customer's open invoices (a $1,500 invoice with a $300
+    // credit memo is $1,200 of A/R) but never take an account below zero:
+    // whatever is left over stays on the Unapplied Payments & Credit Memos
+    // tab and is flagged on the account, and a customer with credit and no
+    // open invoice is not an A/R account at all.
     if(claimsOps()){
       const idx = unappliedGroupIndex();
       Object.keys(idx).forEach(function(k){
+        const g = groups[k]; if(!g) return;
         const rows = allInvoices ? idx[k] : idx[k].filter(creditInScope);
         if(!rows.length) return;
-        let g = groups[k];
-        if(!g){
-          const first = rows[0];
-          g = groups[k] = newAcctGroup(k, (acctRollup() && first.parentName) || first.customerName);
-          g.creditOnly = true;
-          rows.forEach(function(u){ if(u.parentName && acctKey(u.customerName) !== k) g.subs[u.customerName] = 1; if(u.departmentLabel) g.biz[u.departmentLabel] = 1; if(u.office) g.cities[OFFICE_LABELS[u.office] || u.file || u.office] = 1; });
-        }
         g.credits = rows;
         g.creditTotal = +unappliedTotal(rows).toFixed(2);
       });
     }
-    return Object.keys(groups).map(function(k){ const g = groups[k]; g.avgAge = g.ageN ? Math.round(g.ageSum / g.ageN) : 0; g.count = g.invoices.length; g.openTotal = +g.openTotal.toFixed(2); g.netTotal = +(g.openTotal - g.creditTotal).toFixed(2); g.subCount = Object.keys(g.subs).length; return g; });
+    return Object.keys(groups).map(function(k){ const g = groups[k]; g.avgAge = g.ageN ? Math.round(g.ageSum / g.ageN) : 0; g.count = g.invoices.length; g.openTotal = +g.openTotal.toFixed(2); g.creditApplied = +Math.min(g.openTotal, g.creditTotal).toFixed(2); g.creditExcess = +Math.max(0, g.creditTotal - g.openTotal).toFixed(2); g.netTotal = +(g.openTotal - g.creditApplied).toFixed(2); g.subCount = Object.keys(g.subs).length; return g; });
   }
   function acctBizLabel(g){ const b = Object.keys(g.biz).filter(Boolean).sort(); return b.length <= 2 ? b.join(', ') : (b.length + ' businesses'); }
   function acctSubsLabel(g, max){ const s = Object.keys(g.subs || {}).sort(nameCompare); if(!s.length) return ''; max = max || 3; return s.slice(0, max).join(', ') + (s.length > max ? ' + ' + (s.length - max) + ' more' : ''); }
-  // The balance of an account the way QuickBooks reports it: open invoices
-  // less unapplied payments and credit memos. Negative = a credit balance.
+  // The A/R balance of an account: open invoices less the unapplied payments
+  // and credit memos QuickBooks holds for the customer, never below zero.
   function acctBalance(g){ return claimsOps() ? g.netTotal : g.openTotal; }
   function moneySigned(n){ n = Number(n || 0); return (n < 0 ? '−$' : '$') + Math.abs(n).toLocaleString(undefined,{minimumFractionDigits:2}); }
   function acctBalanceCellHTML(g){
     const u = claimsOps() ? unappliedGroupSummary(g) : null;
     const net = acctBalance(g);
-    let html = '<span' + (net < -0.005 ? ' style="color:#9A3F00;"' : '') + '>' + moneySigned(net) + '</span>';
+    let html = '<span>' + moneySigned(net) + '</span>';
     if(u){
       html += '<div class="acct-sub" style="white-space:nowrap;">Invoices $' + g.openTotal.toLocaleString(undefined,{minimumFractionDigits:2}) + '</div>' +
-        (u.pays ? '<div class="unapplied-tag" title="' + u.pays + ' unapplied payment' + (u.pays === 1 ? '' : 's') + ' in QuickBooks, netted here the way the QuickBooks aging nets it">Unapplied payments −$' + u.payTotal.toLocaleString(undefined,{minimumFractionDigits:2}) + '</div>' : '') +
-        (u.cms ? '<div class="unapplied-tag" title="' + u.cms + ' open credit memo' + (u.cms === 1 ? '' : 's') + ' in QuickBooks, netted here the way the QuickBooks aging nets it">Credit memos −$' + u.cmTotal.toLocaleString(undefined,{minimumFractionDigits:2}) + '</div>' : '') +
-        (net < -0.005 ? '<div><span class="badge unapplied" style="margin-top:3px;" title="QuickBooks holds more credit for this customer than it has open invoices">CREDIT BALANCE</span></div>' : '');
+        (u.pays ? '<div class="unapplied-tag" title="' + u.pays + ' unapplied payment' + (u.pays === 1 ? '' : 's') + ' in QuickBooks, netted against the open invoices">Unapplied payments −$' + u.payTotal.toLocaleString(undefined,{minimumFractionDigits:2}) + '</div>' : '') +
+        (u.cms ? '<div class="unapplied-tag" title="' + u.cms + ' open credit memo' + (u.cms === 1 ? '' : 's') + ' in QuickBooks, netted against the open invoices">Credit memos −$' + u.cmTotal.toLocaleString(undefined,{minimumFractionDigits:2}) + '</div>' : '') +
+        (g.creditExcess > 0.005 ? '<div><span class="badge unapplied" style="margin-top:3px;" title="QuickBooks holds more credit for this customer than it has open invoices; the remainder is not A/R and stays on the Unapplied Payments & Credit Memos tab">CREDIT REMAINING $' + g.creditExcess.toLocaleString(undefined,{minimumFractionDigits:2}) + '</span></div>' : '');
     }
     return html;
   }
@@ -6966,7 +6967,7 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
       : 'Demo workspace — accounts are grouped from the sample invoices.';
     let groups = accountGroups(false);
     const acctStatus = statusShowValue(f.partialOnly ? 'partial' : f.status);
-    if(!f.includePaid && acctStatus !== 'baddebt' && acctStatus !== 'creditmemo' && acctStatus !== 'unapplied') groups = groups.filter(function(g){ return g.openCount > 0 || (claimsOps() && g.creditTotal > 0.005); });
+    if(!f.includePaid && acctStatus !== 'baddebt' && acctStatus !== 'creditmemo' && acctStatus !== 'unapplied') groups = groups.filter(function(g){ return g.openCount > 0; });
     if(acctStatus !== 'all' && claimsOps()) groups = groups.filter(function(g){ return g.invoices.some(function(inv){ return statusShowMatches(inv, acctStatus); }) || (acctStatus === 'unapplied' && (g.credits || []).some(function(u){ return u.kind === 'payment'; })) || (acctStatus === 'creditmemo' && (g.credits || []).some(function(u){ return u.kind !== 'payment'; })); });
     const q = f.search.trim().toLowerCase();
     if(q) groups = groups.filter(function(g){ return g.name.toLowerCase().indexOf(q) !== -1 || Object.keys(g.subs).join(' ').toLowerCase().indexOf(q) !== -1 || Object.keys(g.biz).join(' ').toLowerCase().indexOf(q) !== -1 || String(g.contact || '').toLowerCase().indexOf(q) !== -1; });
@@ -6992,18 +6993,18 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     __acctsLastGroups = groups;
     if(!groups.length){ wrap.innerHTML = '<div class="empty">No accounts' + (q ? ' match that search' : (f.partialOnly ? ' with a partial payment' : ' with open invoices')) + '.</div>'; return; }
     const totOpen = groups.reduce(function(s2, g){ return s2 + g.openTotal; }, 0);
-    const totCredit = groups.reduce(function(s2, g){ return s2 + (g.creditTotal || 0); }, 0);
+    const totCredit = groups.reduce(function(s2, g){ return s2 + (g.creditApplied || 0); }, 0);
     const totNet = groups.reduce(function(s2, g){ return s2 + acctBalance(g); }, 0);
     const totInv = groups.reduce(function(s2, g){ return s2 + (f.includePaid ? g.count : g.openCount); }, 0);
     const pg = pageOf('accounts', groups, [q, f.sort, f.includePaid ? 1 : 0, acctRollup() ? 1 : 0, acctStatus, state.deptFilter, state.officeFilter].join('|'));
     wrap.innerHTML = pagerHTML(pg, 'accounts', 'top') + `
       <table class="log">
-        <thead><tr><th>Account</th><th>Invoices</th><th>Business / Department</th><th>${officeWord()}</th><th>${claimsOps() ? 'Balance <span style="font-weight:400;color:var(--slate-soft);">(net of credits)</span>' : 'Total open'}</th><th>Avg age</th><th>Last contact</th>${claimsOps() ? '<th>Last payment</th>' : ''}<th></th></tr></thead>
+        <thead><tr><th>Account</th><th>Invoices</th><th>Business / Department</th><th>${officeWord()}</th><th>${claimsOps() ? 'A/R balance <span style="font-weight:400;color:var(--slate-soft);">(net of credits)</span>' : 'Total open'}</th><th>Avg age</th><th>Last contact</th>${claimsOps() ? '<th>Last payment</th>' : ''}<th></th></tr></thead>
         <tbody>
           ${pg.rows.map(g => `
             <tr class="acct-row" data-key="${hEsc(g.key)}" onclick="openAccountPanel(this.dataset.key)">
               <td><div class="acct-name">${hEsc(g.name)}</div>${g.subCount ? '<div class="acct-sub" title="' + hEsc(Object.keys(g.subs).sort(nameCompare).join('\n')) + '">' + g.subCount + ' sub-customer' + (g.subCount === 1 ? '' : 's') + ': ' + hEsc(acctSubsLabel(g, 3)) + '</div>' : ''}<div class="acct-sub">${hEsc(g.contact || 'No contact on file')}${g.contactEmail ? ' · ' + hEsc(g.contactEmail) : ''}${g.sensitive ? ' · <span class="badge sensitive" style="font-size:9.5px;">SENSITIVE</span>' : ''}${g.badDebt ? ' · <span class="badge baddebt" style="font-size:9.5px;">BAD DEBT ×' + g.badDebt + '</span>' : ''}${g.escalated ? ' · <span style="color:var(--rust);font-weight:600;">' + g.escalated + ' escalated</span>' : ''}${g.dnc ? ' · <span style="color:var(--rust);font-weight:600;">Do not contact</span>' : ''}</div>${escalationGroupHTML(g.invoices)}</td>
-              <td><b>${f.includePaid ? g.count : g.openCount}</b>${f.includePaid && g.openCount !== g.count ? '<div class="acct-sub">' + g.openCount + ' open</div>' : ''}${g.creditOnly ? '<div class="acct-sub">nothing open</div>' : ''}</td>
+              <td><b>${f.includePaid ? g.count : g.openCount}</b>${f.includePaid && g.openCount !== g.count ? '<div class="acct-sub">' + g.openCount + ' open</div>' : ''}</td>
               <td>${hEsc(acctBizLabel(g))}</td>
               <td>${hEsc(Object.keys(g.cities).filter(Boolean).sort().join(', '))}</td>
               <td class="amt">${acctBalanceCellHTML(g)}</td>
@@ -7024,16 +7025,16 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     const groups = __acctsLastGroups || [];
     if(!groups.length){ showToast('Nothing to export - the accounts list is empty.'); return; }
     const esc = function(v){ v = v == null ? '' : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-    const head = ['Account', 'Sub-customers', 'Open invoices (#)', 'Open invoices ($)', 'Unapplied payments ($)', 'Credit memos ($)', 'Balance net of credits ($)', 'Business', officeWord(), 'Avg age (days)', 'Last contact', 'Last payment', 'Flags', 'Contact', 'AP email'];
+    const head = ['Account', 'Sub-customers', 'Open invoices (#)', 'Open invoices ($)', 'Unapplied payments ($)', 'Credit memos ($)', 'Credits netted ($)', 'A/R balance net of credits ($)', 'Credit remaining, not in A/R ($)', 'Business', officeWord(), 'Avg age (days)', 'Last contact', 'Last payment', 'Flags', 'Contact', 'AP email'];
     const lines = [head.join(',')];
     groups.forEach(function(g){
       const u = unappliedGroupSummary(g) || { payTotal: 0, cmTotal: 0 };
       const p = lastPaymentOfGroup(g);
-      const flags = [g.badDebt ? 'Bad debt x' + g.badDebt : '', g.dnc ? (claimsOps() ? 'Sent to Legal' : 'Do not contact') : '', g.escalated ? g.escalated + ' escalated' : '', g.sensitive ? 'Sensitive' : '', g.creditOnly ? 'Credit balance only' : ''].filter(Boolean).join('; ');
-      lines.push([g.name, Object.keys(g.subs).sort(nameCompare).join('; '), g.openCount, g.openTotal.toFixed(2), Number(u.payTotal || 0).toFixed(2), Number(u.cmTotal || 0).toFixed(2), acctBalance(g).toFixed(2), Object.keys(g.biz).filter(Boolean).sort().join('; '), Object.keys(g.cities).filter(Boolean).sort().join('; '), g.openCount ? g.avgAge : '', g.lastContact || '', p ? (Number(p.amount).toFixed(2) + ' on ' + p.paidDate + (p.referenceNumber ? ' #' + p.referenceNumber : '')) : '', flags, g.contact || '', g.contactEmail || ''].map(esc).join(','));
+      const flags = [g.badDebt ? 'Bad debt x' + g.badDebt : '', g.dnc ? (claimsOps() ? 'Sent to Legal' : 'Do not contact') : '', g.escalated ? g.escalated + ' escalated' : '', g.sensitive ? 'Sensitive' : ''].filter(Boolean).join('; ');
+      lines.push([g.name, Object.keys(g.subs).sort(nameCompare).join('; '), g.openCount, g.openTotal.toFixed(2), Number(u.payTotal || 0).toFixed(2), Number(u.cmTotal || 0).toFixed(2), Number(g.creditApplied || 0).toFixed(2), acctBalance(g).toFixed(2), Number(g.creditExcess || 0).toFixed(2), Object.keys(g.biz).filter(Boolean).sort().join('; '), Object.keys(g.cities).filter(Boolean).sort().join('; '), g.openCount ? g.avgAge : '', g.lastContact || '', p ? (Number(p.amount).toFixed(2) + ' on ' + p.paidDate + (p.referenceNumber ? ' #' + p.referenceNumber : '')) : '', flags, g.contact || '', g.contactEmail || ''].map(esc).join(','));
     });
     const totOpen = groups.reduce(function(s, g){ return s + g.openTotal; }, 0), totNet = groups.reduce(function(s, g){ return s + acctBalance(g); }, 0);
-    lines.push(['TOTAL', '', groups.reduce(function(s, g){ return s + g.openCount; }, 0), totOpen.toFixed(2), groups.reduce(function(s, g){ return s + Number((unappliedGroupSummary(g) || {}).payTotal || 0); }, 0).toFixed(2), groups.reduce(function(s, g){ return s + Number((unappliedGroupSummary(g) || {}).cmTotal || 0); }, 0).toFixed(2), totNet.toFixed(2)].map(esc).join(','));
+    lines.push(['TOTAL', '', groups.reduce(function(s, g){ return s + g.openCount; }, 0), totOpen.toFixed(2), groups.reduce(function(s, g){ return s + Number((unappliedGroupSummary(g) || {}).payTotal || 0); }, 0).toFixed(2), groups.reduce(function(s, g){ return s + Number((unappliedGroupSummary(g) || {}).cmTotal || 0); }, 0).toFixed(2), groups.reduce(function(s, g){ return s + Number(g.creditApplied || 0); }, 0).toFixed(2), totNet.toFixed(2), groups.reduce(function(s, g){ return s + Number(g.creditExcess || 0); }, 0).toFixed(2)].map(esc).join(','));
     const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'accounts-' + localDay() + '.csv'; document.body.appendChild(a); a.click(); setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 500);
   }
@@ -7092,7 +7093,7 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     const gu = claimsOps() ? unappliedGroupSummary(g) : null;
     document.getElementById('acct-panel-kpis').innerHTML =
       '<div class="acct-kpi"><div class="l">Invoices</div><div class="v">' + g.count + '</div><div class="s">' + g.openCount + ' open</div></div>' +
-      (gu ? '<div class="acct-kpi"><div class="l">Balance (net of credits)</div><div class="v"' + (acctBalance(g) < -0.005 ? ' style="color:#9A3F00;"' : '') + '>' + moneySigned(acctBalance(g)) + '</div><div class="s">$' + g.openTotal.toLocaleString(undefined,{minimumFractionDigits:2}) + ' open invoices \u2212 $' + g.creditTotal.toLocaleString(undefined,{minimumFractionDigits:2}) + ' credits' + (acctBalance(g) < -0.005 ? ' · credit balance' : '') + '</div></div>'
+      (gu ? '<div class="acct-kpi"><div class="l">A/R balance (net of credits)</div><div class="v">' + moneySigned(acctBalance(g)) + '</div><div class="s">$' + g.openTotal.toLocaleString(undefined,{minimumFractionDigits:2}) + ' open invoices \u2212 $' + g.creditApplied.toLocaleString(undefined,{minimumFractionDigits:2}) + ' credits netted' + (g.creditExcess > 0.005 ? ' · $' + g.creditExcess.toLocaleString(undefined,{minimumFractionDigits:2}) + ' credit remaining, not in A/R' : '') + '</div></div>'
           : '<div class="acct-kpi"><div class="l">Open balance</div><div class="v">$' + g.openTotal.toLocaleString(undefined,{minimumFractionDigits:2}) + '</div><div class="s">of $' + g.invoiced.toLocaleString(undefined,{minimumFractionDigits:2}) + ' invoiced</div></div>') +
       '<div class="acct-kpi"><div class="l">Average age</div><div class="v">' + (g.openCount ? g.avgAge + 'd' : '—') + '</div><div class="s">open invoices</div></div>' +
       '<div class="acct-kpi"><div class="l">Last contact</div><div class="v" style="font-size:15px;">' + (g.lastContact ? fmtDate(g.lastContact) : '—') + '</div><div class="s">' + (g.invoices.filter(sentFromAccounts).length ? 'statement sent from Accounts tab' : 'across all invoices') + '</div></div>' +
