@@ -5308,6 +5308,15 @@ return items;
 }
 function qboTopOf(parent, name) { return String(parent || name || '').trim(); }
 function qboKey(s) { return String(s || '').toLowerCase().replace(/\s+/g, ' ').trim(); }
+// Invoice numbers: IES prints "5" where clAIms stores "0005", so compare without leading zeros.
+function qboNumKey(s) { return qboKey(s).replace(/^0+(?=\d)/, ''); }
+// One invoice number can appear twice in IES (two QBO invoices with the same
+// DocNumber), so the invoice-level tie-out sums open balances per number.
+function qboInvAdd(map, k, num, customer, open, date) {
+if (!map[k]) { map[k] = { num: num, customer: customer, open: 0, date: date, count: 0 }; }
+map[k].open = round2(map[k].open + open); map[k].count += 1;
+if (map[k].count > 1 && map[k].customer !== customer) map[k].customer = map[k].customer + ' / ' + customer;
+}
 async function qboAgingRefresh(env, conn, opts) {
 opts = opts || {};
 const cfg = conn.cfg || {};
@@ -5342,7 +5351,7 @@ const qbo = {}; const qboInv = {};
 for (const it of items) {
 const k = qboKey(qboTopOf(it.parent, it.customer)); if (!qbo[k]) qbo[k] = { name: qboTopOf(it.parent, it.customer), total: 0 };
 qbo[k].total = round2(qbo[k].total + it.open);
-if (/^invoice$/i.test(it.type) && it.num) qboInv[qboKey(it.num)] = { num: it.num, customer: it.full, open: it.open, date: it.date };
+if (/^invoice$/i.test(it.type) && it.num) qboInvAdd(qboInv, qboNumKey(it.num), it.num, it.full, it.open, it.date);
 }
 const accts = await pgSelectAll(env, 'accounts', 'tenant_id=' + pgEq(conn.tenant_id) + '&integration_id=' + pgEq(conn.id) + '&status=neq.paid&select=customer_name,qbo_parent,invoice_number,amount,paid_amount,credit_amount,invoiced_at');
 const credits = await pgSelectAll(env, 'unapplied_credits', 'tenant_id=' + pgEq(conn.tenant_id) + '&integration_id=' + pgEq(conn.id) + '&select=customer_name,parent_name,kind,amount');
@@ -5355,7 +5364,7 @@ if (!(bal > 0.005) || !day || day > asOf) continue;
 const top = topFor(a.customer_name, a.qbo_parent); const k = qboKey(top);
 if (!claims[k]) claims[k] = { name: top, total: 0 };
 claims[k].total = round2(claims[k].total + bal);
-if (a.invoice_number) claimsInv[qboKey(a.invoice_number)] = { num: a.invoice_number, customer: a.customer_name, open: bal, date: day };
+if (a.invoice_number) qboInvAdd(claimsInv, qboNumKey(a.invoice_number), a.invoice_number, a.customer_name, bal, day);
 }
 for (const c of (credits || [])) {
 const top = topFor(c.customer_name, c.parent_name); const k = qboKey(top);
