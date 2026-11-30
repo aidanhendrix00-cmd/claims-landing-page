@@ -4709,6 +4709,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
     ['lien', 'Lien filed'],
     ['sensitive', 'Sensitive customers'],
     ['reversal', 'Payment reversal (QuickBooks)'],
+    ['credits', 'Credit on account (unapplied payment or credit memo)'],
     ['unapplied', 'Unapplied payment on account (QuickBooks)'],
     ['creditmemo', 'Credit memo on account (QuickBooks)'],
     ['baddebt', 'Bad debt (written off)']
@@ -4725,6 +4726,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
       case 'lien': return !!inv.lienFiled;
       case 'sensitive': return isSensitive(inv);
       case 'creditmemo': { const u = unappliedSummary(inv.customerName || inv.name); return !!(u && u.cms); }
+      case 'credits': { const u = unappliedSummary(inv.customerName || inv.name); return !!(u && (u.pays || u.cms)); }
       case 'unapplied': { const u = unappliedSummary(inv.customerName || inv.name); return !!(u && u.pays); }
       case 'reversal': return hasPaymentReversal(inv);
       case 'baddebt': return isBadDebt(inv);
@@ -6887,13 +6889,16 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
   // team switches the toggle off to see each job on its own row.
   function acctRollup(){ if(!claimsOps()) return false; const f = acctsFilters(); return f.rollup !== false; }
   function acctGroupName(inv){ return (acctRollup() && inv.qboParent) ? inv.qboParent : inv.name; }
-  function newAcctGroup(k, name){ return { key: k, name: name, invoices: [], subs: {}, openCount: 0, openTotal: 0, invoiced: 0, biz: {}, cities: {}, lastContact: '', contact: '', contactEmail: '', ageSum: 0, ageN: 0, escalated: 0, dnc: 0, newest: '', oldest: '', credits: [], creditTotal: 0, creditApplied: 0, creditExcess: 0, netTotal: 0 }; }
+  function newAcctGroup(k, name){ return { key: k, name: name, invoices: [], subs: {}, openCount: 0, openTotal: 0, invoiced: 0, biz: {}, cities: {}, lastContact: '', contact: '', contactEmail: '', ageSum: 0, ageN: 0, escalated: 0, dnc: 0, newest: '', oldest: '', credits: [], creditTotal: 0, creditApplied: 0, creditExcess: 0, netTotal: 0, creditOnly: false }; }
   // Groups every invoice (optionally including paid ones) by account - the
   // customer name, or the top-level QuickBooks customer when rolled up - and
   // attaches the customer's unapplied payments and credit memos. A customer
   // QuickBooks holds a credit for with nothing open is still an account here
   // (a credit balance), so the list and its total tie to the QuickBooks aging.
-  function accountGroups(allInvoices){
+  // includeCreditOnly: also return customers that hold a credit in QuickBooks
+  // but have no invoice at all (flagged creditOnly, A/R $0.00). Only the
+  // credit filters on the Accounts tab ask for these; A/R totals never do.
+  function accountGroups(allInvoices, includeCreditOnly){
     const f = acctsFilters();
     const groups = {};
     state.invoices.forEach(function(inv){
@@ -6926,9 +6931,16 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     if(claimsOps()){
       const idx = unappliedGroupIndex();
       Object.keys(idx).forEach(function(k){
-        const g = groups[k]; if(!g) return;
+        let g = groups[k];
         const rows = allInvoices ? idx[k] : idx[k].filter(creditInScope);
         if(!rows.length) return;
+        if(!g){
+          if(!includeCreditOnly) return;
+          const first = rows[0];
+          g = groups[k] = newAcctGroup(k, (acctRollup() && first.parentName) || first.customerName);
+          g.creditOnly = true;
+          rows.forEach(function(u){ if(u.parentName && acctKey(u.customerName) !== k) g.subs[u.customerName] = 1; if(u.departmentLabel) g.biz[u.departmentLabel] = 1; if(u.office) g.cities[OFFICE_LABELS[u.office] || u.file || u.office] = 1; });
+        }
         g.credits = rows;
         g.creditTotal = +unappliedTotal(rows).toFixed(2);
       });
@@ -6971,10 +6983,11 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     if(hint) hint.textContent = state.currentUser
       ? (hasQb ? (claimsOps() ? 'Balances are open invoices less unapplied payments and credit memos, rolled up to the QuickBooks customer' + (acctRollup() ? '' : ' (roll-up off: one row per sub-customer)') + ' - the same way the QuickBooks / IES A/R aging reports them. Credits refresh hourly, invoices continuously.' : 'Invoices and customers sync automatically from your connected QuickBooks / Intuit Enterprise Suite companies; use Pull to fetch the latest right now.') : 'Connect QuickBooks or Intuit Enterprise Suite on the Integrations tab and every invoice and customer will appear here automatically.')
       : 'Demo workspace — accounts are grouped from the sample invoices.';
-    let groups = accountGroups(false);
     const acctStatus = statusShowValue(f.partialOnly ? 'partial' : f.status);
-    if(!f.includePaid && acctStatus !== 'baddebt' && acctStatus !== 'creditmemo' && acctStatus !== 'unapplied') groups = groups.filter(function(g){ return g.openCount > 0; });
-    if(acctStatus !== 'all' && claimsOps()) groups = groups.filter(function(g){ return g.invoices.some(function(inv){ return statusShowMatches(inv, acctStatus); }) || (acctStatus === 'unapplied' && (g.credits || []).some(function(u){ return u.kind === 'payment'; })) || (acctStatus === 'creditmemo' && (g.credits || []).some(function(u){ return u.kind !== 'payment'; })); });
+    const creditFilter = acctStatus === 'credits' || acctStatus === 'unapplied' || acctStatus === 'creditmemo';
+    let groups = accountGroups(false, creditFilter);
+    if(!f.includePaid && acctStatus !== 'baddebt' && !creditFilter) groups = groups.filter(function(g){ return g.openCount > 0; });
+    if(acctStatus !== 'all' && claimsOps()) groups = groups.filter(function(g){ return g.invoices.some(function(inv){ return statusShowMatches(inv, acctStatus); }) || (acctStatus === 'unapplied' && (g.credits || []).some(function(u){ return u.kind === 'payment'; })) || (acctStatus === 'creditmemo' && (g.credits || []).some(function(u){ return u.kind !== 'payment'; })) || (acctStatus === 'credits' && (g.credits || []).length > 0); });
     const q = f.search.trim().toLowerCase();
     if(q) groups = groups.filter(function(g){ return g.name.toLowerCase().indexOf(q) !== -1 || Object.keys(g.subs).join(' ').toLowerCase().indexOf(q) !== -1 || Object.keys(g.biz).join(' ').toLowerCase().indexOf(q) !== -1 || String(g.contact || '').toLowerCase().indexOf(q) !== -1; });
     const byName = function(a, b){ return nameCompare(a.name, b.name); };
@@ -7010,7 +7023,7 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
           ${pg.rows.map(g => `
             <tr class="acct-row" data-key="${hEsc(g.key)}" onclick="openAccountPanel(this.dataset.key)">
               <td><div class="acct-name">${hEsc(g.name)}</div>${g.subCount ? '<div class="acct-sub" title="' + hEsc(Object.keys(g.subs).sort(nameCompare).join('\n')) + '">' + g.subCount + ' sub-customer' + (g.subCount === 1 ? '' : 's') + ': ' + hEsc(acctSubsLabel(g, 3)) + '</div>' : ''}<div class="acct-sub">${hEsc(g.contact || 'No contact on file')}${g.contactEmail ? ' · ' + hEsc(g.contactEmail) : ''}${g.sensitive ? ' · <span class="badge sensitive" style="font-size:9.5px;">SENSITIVE</span>' : ''}${g.badDebt ? ' · <span class="badge baddebt" style="font-size:9.5px;">BAD DEBT ×' + g.badDebt + '</span>' : ''}${g.escalated ? ' · <span style="color:var(--rust);font-weight:600;">' + g.escalated + ' escalated</span>' : ''}${g.dnc ? ' · <span style="color:var(--rust);font-weight:600;">Do not contact</span>' : ''}</div>${escalationGroupHTML(g.invoices)}</td>
-              <td><b>${f.includePaid ? g.count : g.openCount}</b>${f.includePaid && g.openCount !== g.count ? '<div class="acct-sub">' + g.openCount + ' open</div>' : ''}</td>
+              <td><b>${f.includePaid ? g.count : g.openCount}</b>${f.includePaid && g.openCount !== g.count ? '<div class="acct-sub">' + g.openCount + ' open</div>' : ''}${g.creditOnly ? '<div class="acct-sub">nothing open</div>' : ''}</td>
               <td>${hEsc(acctBizLabel(g))}</td>
               <td>${hEsc(Object.keys(g.cities).filter(Boolean).sort().join(', '))}</td>
               <td class="amt">${acctBalanceCellHTML(g)}</td>
@@ -7036,7 +7049,7 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     groups.forEach(function(g){
       const u = unappliedGroupSummary(g) || { payTotal: 0, cmTotal: 0 };
       const p = lastPaymentOfGroup(g);
-      const flags = [g.badDebt ? 'Bad debt x' + g.badDebt : '', g.dnc ? (claimsOps() ? 'Sent to Legal' : 'Do not contact') : '', g.escalated ? g.escalated + ' escalated' : '', g.sensitive ? 'Sensitive' : ''].filter(Boolean).join('; ');
+      const flags = [g.badDebt ? 'Bad debt x' + g.badDebt : '', g.dnc ? (claimsOps() ? 'Sent to Legal' : 'Do not contact') : '', g.escalated ? g.escalated + ' escalated' : '', g.sensitive ? 'Sensitive' : '', g.creditOnly ? 'Credit only, nothing open' : ''].filter(Boolean).join('; ');
       lines.push([g.name, Object.keys(g.subs).sort(nameCompare).join('; '), g.openCount, g.openTotal.toFixed(2), Number(u.payTotal || 0).toFixed(2), Number(u.cmTotal || 0).toFixed(2), Number(g.creditApplied || 0).toFixed(2), acctBalance(g).toFixed(2), Number(g.creditExcess || 0).toFixed(2), Object.keys(g.biz).filter(Boolean).sort().join('; '), Object.keys(g.cities).filter(Boolean).sort().join('; '), g.openCount ? g.avgAge : '', g.lastContact || '', p ? (Number(p.amount).toFixed(2) + ' on ' + p.paidDate + (p.referenceNumber ? ' #' + p.referenceNumber : '')) : '', flags, g.contact || '', g.contactEmail || ''].map(esc).join(','));
     });
     const totOpen = groups.reduce(function(s, g){ return s + g.openTotal; }, 0), totNet = groups.reduce(function(s, g){ return s + acctBalance(g); }, 0);
@@ -7074,7 +7087,7 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
   let acctPanelKey = null;
   let acctSelected = {};          // invoice id -> true
   let acctStatements = [];        // saved statements for the open account
-  function acctGroup(key){ return accountGroups(true).find(function(g){ return g.key === key; }) || null; }
+  function acctGroup(key){ return accountGroups(true, true).find(function(g){ return g.key === key; }) || null; }
   function openAccountPanel(key){
     const g = acctGroup(key); if(!g) return;
     acctPanelKey = key;
