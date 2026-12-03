@@ -154,6 +154,9 @@
   .qs-btn.qs-legal.on .qs-dot{background:#fff;}
   .qs-btn.qs-demand.on{background:#9A3F00;border-color:#7A3200;color:#fff;}
   .qs-btn.qs-demand.on .qs-dot{background:#fff;}
+  .qs-btn.qs-credits .qs-dot{background:#B8963C;}
+  .qs-btn.qs-credits.on{background:#8A6D2B;border-color:#6E5620;color:#fff;}
+  .qs-btn.qs-credits.on .qs-dot{background:#fff;}
   .qs-btn.qs-unapplied .qs-dot{background:#2F7A6B;}
   .qs-btn.qs-unapplied.on{background:#1F5F52;border-color:#174A40;color:#fff;}
   .qs-btn.qs-unapplied.on .qs-dot{background:#fff;}
@@ -1017,6 +1020,7 @@
         <span class="qs-title">Quick view</span>
         <button type="button" class="qs-btn qs-legal" id="qs-queue-legal" onclick="quickStatus('queue','legal')" title="Show only accounts Sent to Legal (do not contact). Click again to show everything."><span class="qs-dot"></span><span class="qs-label">Sent to Legal</span><span class="qs-meta"></span><span class="qs-clear">&times; clear</span></button>
         <button type="button" class="qs-btn qs-demand" id="qs-queue-demand" onclick="quickStatus('queue','demand')" title="Show only accounts with a demand letter sent. Click again to show everything."><span class="qs-dot"></span><span class="qs-label">Demand letter sent</span><span class="qs-meta"></span><span class="qs-clear">&times; clear</span></button>
+        <button type="button" class="qs-btn qs-credits" id="qs-queue-credits" onclick="quickStatus('queue','credits')" title="Show only customers QuickBooks holds credit for - an unapplied payment, a credit memo, or an overpayment / refund due. Click again to show everything."><span class="qs-dot"></span><span class="qs-label">Customers with credit</span><span class="qs-meta"></span></button>
         <button type="button" class="qs-btn qs-unapplied" id="qs-queue-unapplied" onclick="quickStatus('queue','unapplied')" title="Show only customers with a payment QuickBooks has received but not applied to an invoice. Click again to show everything."><span class="qs-dot"></span><span class="qs-label">Unapplied payment</span><span class="qs-meta"></span><span class="qs-clear">&times; clear</span></button>
         <button type="button" class="qs-btn qs-creditmemo" id="qs-queue-creditmemo" onclick="quickStatus('queue','creditmemo')" title="Show only customers with an open credit memo in QuickBooks (not yet applied to an invoice). Click again to show everything."><span class="qs-dot"></span><span class="qs-label">Credit memo</span><span class="qs-meta"></span><span class="qs-clear">&times; clear</span></button>
         <button type="button" class="qs-btn qs-baddebt" id="qs-queue-baddebt" onclick="quickStatus('queue','baddebt')" title="Show only invoices written off as bad debt in QuickBooks. Click again to show everything."><span class="qs-dot"></span><span class="qs-label">Bad debt</span><span class="qs-meta"></span><span class="qs-clear">&times; clear</span></button>
@@ -1059,6 +1063,7 @@
         <span class="qs-title">Quick view</span>
         <button type="button" class="qs-btn qs-legal" id="qs-accounts-legal" onclick="quickStatus('accounts','legal')" title="Show only accounts Sent to Legal (do not contact). Click again to show everything."><span class="qs-dot"></span><span class="qs-label">Sent to Legal</span><span class="qs-meta"></span><span class="qs-clear">&times; clear</span></button>
         <button type="button" class="qs-btn qs-demand" id="qs-accounts-demand" onclick="quickStatus('accounts','demand')" title="Show only accounts with a demand letter sent. Click again to show everything."><span class="qs-dot"></span><span class="qs-label">Demand letter sent</span><span class="qs-meta"></span><span class="qs-clear">&times; clear</span></button>
+        <button type="button" class="qs-btn qs-credits" id="qs-accounts-credits" onclick="quickStatus('accounts','credits')" title="Show only customers QuickBooks holds credit for - an unapplied payment, a credit memo, or an overpayment / refund due. Click again to show everything."><span class="qs-dot"></span><span class="qs-label">Customers with credit</span><span class="qs-meta"></span></button>
         <button type="button" class="qs-btn qs-unapplied" id="qs-accounts-unapplied" onclick="quickStatus('accounts','unapplied')" title="Show only customers with a payment QuickBooks has received but not applied to an invoice. Click again to show everything."><span class="qs-dot"></span><span class="qs-label">Unapplied payment</span><span class="qs-meta"></span><span class="qs-clear">&times; clear</span></button>
         <button type="button" class="qs-btn qs-creditmemo" id="qs-accounts-creditmemo" onclick="quickStatus('accounts','creditmemo')" title="Show only customers with an open credit memo in QuickBooks (not yet applied to an invoice). Click again to show everything."><span class="qs-dot"></span><span class="qs-label">Credit memo</span><span class="qs-meta"></span><span class="qs-clear">&times; clear</span></button>
         <button type="button" class="qs-btn qs-baddebt" id="qs-accounts-baddebt" onclick="quickStatus('accounts','baddebt')" title="Show only invoices written off as bad debt in QuickBooks. Click again to show everything."><span class="qs-dot"></span><span class="qs-label">Bad debt</span><span class="qs-meta"></span><span class="qs-clear">&times; clear</span></button>
@@ -1128,6 +1133,7 @@
         <span class="qs-title">Quick view</span>
         <button type="button" class="qs-btn qs-legal" id="qs-sheet-legal" onclick="quickStatus('sheet','legal')" title="Show only accounts Sent to Legal (do not contact). Click again to show everything."><span class="qs-dot"></span><span class="qs-label">Sent to Legal</span><span class="qs-meta"></span><span class="qs-clear">&times; clear</span></button>
         <button type="button" class="qs-btn qs-demand" id="qs-sheet-demand" onclick="quickStatus('sheet','demand')" title="Show only accounts with a demand letter sent. Click again to show everything."><span class="qs-dot"></span><span class="qs-label">Demand letter sent</span><span class="qs-meta"></span><span class="qs-clear">&times; clear</span></button>
+        <button type="button" class="qs-btn qs-credits" id="qs-sheet-credits" onclick="quickStatus('sheet','credits')" title="Show only customers QuickBooks holds credit for - an unapplied payment, a credit memo, or an overpayment / refund due. Click again to show everything."><span class="qs-dot"></span><span class="qs-label">Customers with credit</span><span class="qs-meta"></span></button>
         <button type="button" class="qs-btn qs-unapplied" id="qs-sheet-unapplied" onclick="quickStatus('sheet','unapplied')" title="Show only customers with a payment QuickBooks has received but not applied to an invoice. Click again to show everything."><span class="qs-dot"></span><span class="qs-label">Unapplied payment</span><span class="qs-meta"></span><span class="qs-clear">&times; clear</span></button>
         <button type="button" class="qs-btn qs-creditmemo" id="qs-sheet-creditmemo" onclick="quickStatus('sheet','creditmemo')" title="Show only customers with an open credit memo in QuickBooks (not yet applied to an invoice). Click again to show everything."><span class="qs-dot"></span><span class="qs-label">Credit memo</span><span class="qs-meta"></span><span class="qs-clear">&times; clear</span></button>
         <button type="button" class="qs-btn qs-baddebt" id="qs-sheet-baddebt" onclick="quickStatus('sheet','baddebt')" title="Show only invoices written off as bad debt in QuickBooks. Click again to show everything."><span class="qs-dot"></span><span class="qs-label">Bad debt</span><span class="qs-meta"></span><span class="qs-clear">&times; clear</span></button>
@@ -1172,7 +1178,7 @@
         <h3 id="mtd-chart-title">By City</h3>
         <div class="office-chart" id="mtd-chart"></div>
       </div>
-      <div class="report-card" style="margin-bottom:18px;">
+      <div class="report-card" style="margin-bottom:18px;" id="mtd-dept-card">
         <h3 id="mtd-dept-chart-title">By Business</h3>
         <div class="office-chart" id="mtd-dept-chart"></div>
       </div>
@@ -1408,7 +1414,7 @@
       
     </section>
   <section class="view" id="view-reports">
-    <div class="topbar"><div><h1>Reports</h1><p>Run any tab as a report, narrowed to <span data-feat-hide="claimsOps">a city, </span>business, payer, status and date range, then download it as a PDF or spreadsheet. Reports read exactly what this dashboard shows.</p></div></div>
+    <div class="topbar"><div><h1>Reports</h1><p>Run any tab as a report, narrowed to <span data-feat-hide="claimsOps">a city, business, </span><span data-feat="claimsOps" style="display:none;">an IES file, </span>payer, status and date range, then download it as a PDF or spreadsheet. Reports read exactly what this dashboard shows.</p></div></div>
     <div class="kpis" id="reports-kpis"></div>
     <div id="reports-mount"><div class="hint" style="padding:18px;color:var(--slate);">Loading the report builder&hellip;</div></div>
   </section>
@@ -4135,7 +4141,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
         const applied = groups.reduce(function(a, g){ return a + (g.creditApplied || 0); }, 0);
         const netTot = groups.reduce(function(a, g){ return a + (g.netTotal || 0); }, 0);
         items.splice(2, 0, { label: 'Total A/R outstanding', value: money2(netTot), sub: money2(openTot) + ' open invoices \u2212 ' + money2(applied) + ' credits netted', title: 'Open invoices less the unapplied payments and credit memos QuickBooks holds for those customers, never below zero per account. This is the figure the QuickBooks / IES A/R aging ties to.' });
-        items.push({ label: 'Unapplied payments & credit memos', value: money2(t), sub: u.filter(function(x){ return x.kind === 'payment'; }).length + ' payments, ' + u.filter(function(x){ return x.kind !== 'payment' && x.kind !== 'journal'; }).length + ' credit memos' + (u.some(function(x){ return x.kind === 'journal'; }) ? ', ' + u.filter(function(x){ return x.kind === 'journal'; }).length + ' other A/R items' : '') + ' in QuickBooks; ' + money2(Math.max(0, t - applied)) + ' not against any open invoice', title: 'Money QuickBooks holds for customers that is not applied to any invoice. The part that offsets open invoices is netted in Total A/R outstanding; the rest stays on the Unapplied Payments & Credit Memos tab and is flagged on the account' });
+        (function(){ const byCust = {}; u.forEach(function(x){ if (x.kind === 'journal' && Number(x.amount || 0) <= 0) return; byCust[acctKey(x.parentName || x.customerName || '')] = 1; }); const nCust = Object.keys(byCust).length; const nothingOpen = Math.max(0, t - applied); items.push({ label: 'Customers with credit', value: nCust.toLocaleString(), sub: money2(t) + ' of credit in QuickBooks (' + u.filter(function(x){ return x.kind === 'payment'; }).length + ' unapplied payments, ' + u.filter(function(x){ return x.kind !== 'payment' && x.kind !== 'journal'; }).length + ' credit memos' + (u.some(function(x){ return x.kind === 'journal'; }) ? ', ' + u.filter(function(x){ return x.kind === 'journal'; }).length + ' other A/R items' : '') + '); ' + money2(nothingOpen) + ' on customers with nothing open - overpayment or refund due', title: 'Customers QuickBooks holds credit for: an unapplied payment, a credit memo, or an overpayment. The part that offsets open invoices is netted in Total A/R outstanding; the rest stays on the Unapplied Payments & Credit Memos tab and is flagged on the account. Filter any tab with Show: Customers with credit.' }); })();
       }
       else { const pc = open.filter(isPartiallyPaid).length; items.push({ label: 'Partially paid', value: pc.toLocaleString(), sub: 'open invoices with a payment on them' }); }
     } else if (name === 'sheet') {
@@ -4502,7 +4508,10 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
   function citySubfilter(){ return false; }
   // The $ tabs and the aging report still chart by business for that pack
   // (files appear inside a business bar), independent of the filters.
-  function bizCharts(){ return claimsOps() && TENANT_DEPTS_CUSTOM; }
+  // Revolve asked for every chart and report to be cut by IES connection (the
+  // QuickBooks company file an invoice came from), not by business.
+  function filesCharts(){ return claimsOps(); }
+  function bizCharts(){ return claimsOps() && TENANT_DEPTS_CUSTOM && !filesCharts(); }
   function citiesForDepts(depts){
     const seen = {};
     state.invoices.forEach(function(inv){ if(!depts.length || depts.indexOf(inv.department) !== -1){ if(inv.officeLocation) seen[inv.officeLocation] = 1; } });
@@ -4716,7 +4725,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
     ['lien', 'Lien filed'],
     ['sensitive', 'Sensitive customers'],
     ['reversal', 'Payment reversal (QuickBooks)'],
-    ['credits', 'Credit on account (unapplied payment or credit memo)'],
+    ['credits', 'Customers with credit (unapplied payment, credit memo or overpayment)'],
     ['unapplied', 'Unapplied payment on account (QuickBooks)'],
     ['creditmemo', 'Credit memo on account (QuickBooks)'],
     ['baddebt', 'Bad debt (written off)']
@@ -5055,16 +5064,19 @@ function todoRowHTML(item, num, priority){
     const cur = quickStatusCurrent(view);
     const writtenOff = function(inv){ return Number(inv.creditAmount || 0) || Math.max(0, Number(inv.amount || 0) - Number(inv.amountPaid || 0)); };
     [['legal', function(inv){ return isDoNotContact(inv); }], ['demand', function(inv){ return !!inv.demandLetterSentAt; }],
+     ['credits', function(inv){ return statusShowMatches(inv, 'credits'); }],
      ['unapplied', function(inv){ return statusShowMatches(inv, 'unapplied'); }],
      ['creditmemo', function(inv){ return statusShowMatches(inv, 'creditmemo'); }], ['baddebt', isBadDebt]].forEach(function(pair){
       const key = pair[0], test = pair[1];
       const btn = document.getElementById('qs-' + view + '-' + key); if(!btn) return;
       // Written-off invoices are closed in QuickBooks, so they are counted from every invoice, not just the open ones.
       // On the Accounts tab the credit-memo view also keeps customers with nothing open (that is where the money sits), so count them the same way.
-      const rows = (key === 'baddebt' || ((key === 'creditmemo' || key === 'unapplied') && view === 'accounts') ? visibleInvoices() : open).filter(test);
+      const rows = (key === 'baddebt' || ((key === 'creditmemo' || key === 'unapplied' || key === 'credits') && view === 'accounts') ? visibleInvoices() : open).filter(test);
       let bal = 0; const customers = {};
       rows.forEach(function(inv){ bal += (key === 'baddebt' ? writtenOff(inv) : balanceDue(inv)); customers[acctKey(inv.customerName || inv.name)] = 1; });
-      if (key === 'creditmemo' || key === 'unapplied') { bal = 0; Object.keys(customers).forEach(function(k){ const u = unappliedSummary(k); if (u) bal += (key === 'creditmemo' ? u.cmTotal : u.payTotal); }); }
+      // Customers with credit: on the Accounts tab also count the customers that have credit and nothing open (overpayment / refund due).
+      if (key === 'credits' && view === 'accounts') { (state.unapplied || []).filter(creditInScope).forEach(function(x){ if (x.kind !== 'journal' || Number(x.amount || 0) > 0) customers[acctKey(x.parentName || x.customerName || '')] = 1; }); }
+      if (key === 'creditmemo' || key === 'unapplied' || key === 'credits') { bal = 0; Object.keys(customers).forEach(function(k){ const u = unappliedSummary(k); if (u) bal += (key === 'creditmemo' ? u.cmTotal : (key === 'unapplied' ? u.payTotal : (u.payTotal + u.cmTotal))); }); }
       const n = view === 'accounts' ? Object.keys(customers).length : rows.length;
       const unit = view === 'accounts' ? (n === 1 ? ' account' : ' accounts') : (n === 1 ? ' invoice' : ' invoices');
       const amtWord = key === 'baddebt' ? ' written off' : '';
@@ -5726,7 +5738,7 @@ function todoRowHTML(item, num, priority){
     window.__ageTip = { show: show, hide: hide };
   })();
   const AGING_GROUPS = { city: 1, business: 1, both: 1 };
-  function agingGroupMode(){ const dflt = bizCharts() ? 'business' : 'city'; let m = dflt; try { m = localStorage.getItem('clms_aging_group') || dflt; } catch (e) {} return AGING_GROUPS[m] ? m : dflt; }
+  function agingGroupMode(){ if (filesCharts()) return 'city'; const dflt = bizCharts() ? 'business' : 'city'; let m = dflt; try { m = localStorage.getItem('clms_aging_group') || dflt; } catch (e) {} return AGING_GROUPS[m] ? m : dflt; }
   function setAgingGroup(m){ try { localStorage.setItem('clms_aging_group', AGING_GROUPS[m] ? m : 'city'); } catch (e) {} renderReport(); }
   function agingBucketClass(days){ return days <= 30 ? 'b1' : (days <= 60 ? 'b2' : 'b3'); }
   let agingSort = 'age';
@@ -5758,7 +5770,7 @@ function todoRowHTML(item, num, priority){
     const mode = agingGroupMode();
     const groups = {};
     all.forEach(i => {
-      const city = OFFICE_LABELS[i.officeLocation] || i.officeLocation || 'Unassigned';
+      const city = (filesCharts() ? fileLabel(i.officeLocation) : OFFICE_LABELS[i.officeLocation]) || i.officeLocation || 'Unassigned';
       const biz = DEPARTMENT_LABELS[i.department] || i.department || 'Unassigned';
       const key = mode === 'city' ? city : (mode === 'business' ? biz : (deptLabel(i) || city));
       const g = groups[key] || (groups[key] = { b: [0, 0, 0], total: 0 });
@@ -5771,6 +5783,7 @@ function todoRowHTML(item, num, priority){
     const titleEl = document.getElementById('report-payer-title');
     if (titleEl) titleEl.textContent = mode === 'city' ? ('By ' + officeWord()) : (mode === 'business' ? ('By ' + (TENANT_DEPTS_CUSTOM ? 'Business' : 'Department')) : ('By ' + (TENANT_DEPTS_CUSTOM ? 'Business \u00b7 City' : 'Department \u00b7 Office')));
     document.querySelectorAll('#aging-modes .rc-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+    const modesEl = document.getElementById('aging-modes'); if (modesEl) modesEl.style.display = filesCharts() ? 'none' : '';
     const segTitle = ['0\u201330 days', '31\u201360 days', '61\u201390+ days'];
     document.getElementById('report-payer').innerHTML = (groupKeys.length ? groupKeys.map(g => {
       const grp = groups[g];
@@ -5920,7 +5933,7 @@ function todoRowHTML(item, num, priority){
         <div class="chart-col${selected && selected.indexOf(o) !== -1 ? ' selected' : ''}" data-office="${o}">
           <div class="chart-bar-wrap"><div class="chart-bar">${segs}</div></div>
           <div class="chart-total">$${g.total.toLocaleString(undefined,{maximumFractionDigits:0})}</div>
-          <div class="chart-office-label">${OFFICE_LABELS[o]}</div>
+          <div class="chart-office-label">${hEsc(filesCharts() ? fileLabel(o) : (OFFICE_LABELS[o] || o))}</div>
         </div>`;
     }).join('');
 
@@ -5947,7 +5960,7 @@ function todoRowHTML(item, num, priority){
       const pct = g.total > 0 ? ((c.amount / g.total) * 100).toFixed(0) : 0;
       return `<div class="drill-row"><span class="drill-swatch" style="background:${categoryColor(c.department, c.category)};"></span><span class="drill-label">${DEPARTMENT_LABELS[c.department]} \u2014 ${CATEGORY_LABELS[c.category]}</span><span class="drill-amt">$${c.amount.toLocaleString(undefined,{maximumFractionDigits:0})} (${pct}%)</span></div>`;
     }).join('');
-    document.getElementById(titleId).textContent = `${OFFICE_LABELS[office]} \u2014 $${g.total.toLocaleString(undefined,{maximumFractionDigits:0})}`;
+    document.getElementById(titleId).textContent = `${filesCharts() ? fileLabel(office) : (OFFICE_LABELS[office] || office)} \u2014 $${g.total.toLocaleString(undefined,{maximumFractionDigits:0})}`;
     document.getElementById(drillId).innerHTML = rows || `<div class="empty" style="padding:12px;">No activity this period.</div>`;
   }
 
@@ -6003,7 +6016,7 @@ function todoRowHTML(item, num, priority){
   }
   function renderMtdFilterChips(){
     // The chips themselves are the shared scope panel (renderScopePanels); only the chart titles are set here.
-    const ct = document.getElementById('mtd-chart-title'); if(ct) ct.textContent = (TENANT_DEPTS_CUSTOM ? 'By City' : 'By Office Location') + (mtdSelectedDepts.length ? ' \u2014 ' + mtdSelectedDepts.map(d => DEPARTMENT_LABELS[d] || d).join(', ') : '');
+    const ct = document.getElementById('mtd-chart-title'); if(ct) ct.textContent = (filesCharts() ? 'By IES file' : (TENANT_DEPTS_CUSTOM ? 'By City' : 'By Office Location')) + (mtdSelectedDepts.length ? ' \u2014 ' + mtdSelectedDepts.map(d => DEPARTMENT_LABELS[d] || d).join(', ') : '');
     const dt = document.getElementById('mtd-dept-chart-title'); if(dt) dt.textContent = (TENANT_DEPTS_CUSTOM ? 'By Business' : 'By Department') + (mtdSelectedOffices.length ? ' \u2014 ' + mtdSelectedOffices.map(o => OFFICE_LABELS[o] || o).join(', ') : '');
   }
   // The selection is the dashboard-wide scope (the same chips on every tab);
@@ -6036,6 +6049,7 @@ function todoRowHTML(item, num, priority){
     // any number can be selected). The breakdown box shows the bar just
     // clicked, and the list at the bottom shows every matching invoice by month.
     const cityCard = document.getElementById('mtd-city-card'); if(cityCard) cityCard.style.display = bizCharts() ? 'none' : '';
+    const deptCard = document.getElementById('mtd-dept-card'); if(deptCard) deptCard.style.display = filesCharts() ? 'none' : '';
     if(!bizCharts()) renderOfficeChart('mtd-chart', 'mtd-legend', 'mtd-drilldown', 'mtd-drill-title', officeRecords, function(office){ mtdToggleOffice(office); }, mtdSelectedOffices);
     else { const lg = document.getElementById('mtd-legend'); if(lg) lg.innerHTML = citiesForDepts(mtdSelectedDepts).map(function(o){ return '<div class="legend-item"><span class="legend-swatch" style="background:' + cityColor(o) + ';"></span><span>' + hEsc(OFFICE_LABELS[o] || o) + '</span></div>'; }).join('') || '<div class="empty" style="padding:8px;">Pick a business to see its cities.</div>'; }
     const deptGrouped = renderDeptChart('mtd-dept-chart', deptRecords, function(dept){ mtdToggleDept(dept); }, mtdSelectedDepts);
@@ -6176,7 +6190,7 @@ function todoRowHTML(item, num, priority){
       else if(selectedDepts.length === 1 && dg && dg[selectedDepts[0]]) showDeptDrilldown('collected-drilldown', 'collected-drill-title', selectedDepts[0], dg[selectedDepts[0]]);
       else { document.getElementById('collected-drill-title').textContent = 'Click a business bar to see its cities'; document.getElementById('collected-drilldown').innerHTML = ''; }
     } else {
-      if(cct) cct.textContent = (TENANT_DEPTS_CUSTOM ? 'By City' : 'By Office Location') + (scopeDepts().length ? ' \u2014 ' + scopeDepts().map(d => DEPARTMENT_LABELS[d] || d).join(', ') : '');
+      if(cct) cct.textContent = (filesCharts() ? 'By IES file' : (TENANT_DEPTS_CUSTOM ? 'By City' : 'By Office Location')) + (scopeDepts().length ? ' \u2014 ' + scopeDepts().map(d => DEPARTMENT_LABELS[d] || d).join(', ') : '');
       renderOfficeChart('collected-chart', 'collected-legend', 'collected-drilldown', 'collected-drill-title', chartRecords, function(office){ scopeToggle('office', office); }, selectedOffices);
       const grouped = groupByOfficeDept(chartRecords);
       if(mtdLast && mtdLast.kind === 'office' && selectedOffices.indexOf(mtdLast.key) !== -1 && grouped[mtdLast.key]) showOfficeDrilldown('collected-drilldown', 'collected-drill-title', mtdLast.key, grouped[mtdLast.key]);
@@ -8490,7 +8504,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
   function reportsMe(){
     if (window.__me && window.__me.ok) return window.__me;
     // Demo / no sign-in: describe the sample company from what the page knows.
-    return { ok: true, role: 'admin', companyName: window.__CLMS_DEMO ? 'clAIms Demo' : (companyDisplayName() || 'clAIms'), offices: OFFICE_LABELS, departments: DEPARTMENT_LABELS,
+    return { ok: true, role: 'admin', companyName: window.__CLMS_DEMO ? 'clAIms Demo' : (companyDisplayName() || 'clAIms'), offices: OFFICE_LABELS, departments: DEPARTMENT_LABELS, files: Object.keys(FILE_LABELS).map(function(k){ return { key: k, name: FILE_LABELS[k] }; }),
       integrationMode: TENANT_DEPTS_CUSTOM ? 'quickbooks' : 'crm', features: {}, access: {} };
   }
   function reportsAccounts(){
@@ -8503,7 +8517,8 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
         lastFollowUpBy: inv.lastFollowUpBy, lastFollowUpKind: inv.lastFollowUpKind, projectedPaymentDate: inv.projectedPaymentDate,
         paymentType: inv.paymentType, doNotContact: !!inv.doNotContact, escalated: !!inv.escalated, notifiedName: inv.notifiedName,
         claimStatus: inv.claimStatus || null, demandLetterSentAt: inv.demandLetterSentAt, noilSentAt: inv.noilSentAt, noilSent: !!inv.noilSent,
-        lienFiled: !!inv.lienFiled, currentlyWith: inv.currentlyWith };
+        lienFiled: !!inv.lienFiled, currentlyWith: inv.currentlyWith, sensitive: isSensitive(inv), badDebt: isBadDebt(inv),
+        creditOnAccount: (function(){ const u = claimsOps() ? unappliedSummary(inv.customerName || inv.name) : null; return u ? Math.max(0, (u.payTotal || 0) + (u.cmTotal || 0)) : 0; })() };
     });
   }
   function reportsPayments(){
