@@ -2874,7 +2874,7 @@ const OFFICE_MANAGERS = { arizona: { name: "Maria Chen", email: "maria.chen@exam
     if (!window.__CLMS_REAL) return 'NetSuite + CRM';
     const me = (window.__me && window.__me.ok) ? window.__me : null;
     const live = (state.realIntegrations || []).filter(function(i){ return i.status === 'connected'; }).map(function(i){ return i.provider; });
-    if (live.length) return live.join(' + ');
+    if (live.length) { const seen = {}; const names = live.filter(function(p){ if (seen[p]) return false; seen[p] = 1; return true; }); return names.join(' + ') + (live.length > names.length && names.length === 1 ? ' (' + live.length + ' company files)' : ''); }
     if (me && me.integrationProvider) return me.integrationProvider;
     return 'Accounting system';
   }
@@ -4550,8 +4550,8 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
   function scopeClear(kind){ if(mtdLast && mtdLast.kind === kind) mtdLast = null; scopeSet(kind, []); }
   function scopeClearAll(){ mtdLast = null; state.officeFilter = 'all'; state.deptFilter = 'all'; saveState(); renderAll(); }
   function scopeLabel(){
-    const o = scopeOffices().map(function(k){ return OFFICE_LABELS[k] || k; }), d = scopeDepts().map(function(k){ return DEPARTMENT_LABELS[k] || k; });
-    return [o.join(', '), d.join(', ')].filter(Boolean).join(' · ') || ('All ' + (TENANT_DEPTS_CUSTOM ? 'cities and businesses' : 'offices and departments'));
+    const o = scopeOffices().map(function(k){ return (claimsOps() ? fileLabel(k) : OFFICE_LABELS[k]) || k; }), d = scopeDepts().map(function(k){ return DEPARTMENT_LABELS[k] || k; });
+    return [o.join(', '), d.join(', ')].filter(Boolean).join(' · ') || ('All ' + (claimsOps() ? 'IES files and businesses' : (TENANT_DEPTS_CUSTOM ? 'cities and businesses' : 'offices and departments')));
   }
   // Every [data-scope-panel] on the page gets the same two rows of chips.
   // data-scope-bars="1" marks tabs whose bar charts can also be clicked.
@@ -6050,7 +6050,7 @@ function todoRowHTML(item, num, priority){
       <div class="kpi"><div class="label">Data Sources</div><div class="value" style="font-size:15px;">${hEsc(dataSourcesLabel())}</div><div class="sub">${dataSourcesLive() ? 'Synced automatically, no manual entry' : 'Not connected yet'}</div></div>
       ${bizCharts()
         ? `<div class="kpi"><div class="label">Businesses Reporting</div><div class="value">${mtdDeptKeys().filter(d => records.some(r => r.department === d)).length}/${mtdDeptKeys().length}</div><div class="sub">${OFFICE_LOCATIONS.filter(o => records.some(r => r.officeLocation === o)).length} cit${OFFICE_LOCATIONS.filter(o => records.some(r => r.officeLocation === o)).length === 1 ? 'y' : 'ies'} with invoices</div></div>`
-        : `<div class="kpi"><div class="label">${officesWord()} Reporting</div><div class="value">${OFFICE_LOCATIONS.filter(o => records.some(r => r.officeLocation === o)).length}/${OFFICE_LOCATIONS.length}</div><div class="sub">${mtdDeptKeys().filter(d => records.some(r => r.department === d)).length}/${mtdDeptKeys().length} ${TENANT_DEPTS_CUSTOM ? 'businesses' : 'departments'} with invoices</div></div>`}
+        : `<div class="kpi"><div class="label">${officesWord()} Reporting</div><div class="value">${OFFICE_LOCATIONS.filter(o => records.some(r => r.officeLocation === o)).length}/${OFFICE_LOCATIONS.length}</div><div class="sub">${filesCharts() ? 'company files with invoices this month' : mtdDeptKeys().filter(d => records.some(r => r.department === d)).length + '/' + mtdDeptKeys().length + ' ' + (TENANT_DEPTS_CUSTOM ? 'businesses' : 'departments') + ' with invoices'}</div></div>`}
     `;
     renderMtdFilterChips();
     // Clicking a bar selects that city or business (click again to unselect;
@@ -6185,7 +6185,7 @@ function todoRowHTML(item, num, priority){
     document.getElementById('collected-kpis').innerHTML = `
       <div class="kpi"><div class="label">Collected &mdash; ${monthLabel()}</div><div class="value">$${total.toLocaleString(undefined,{maximumFractionDigits:0})}</div><div class="sub">${payments.length} payment${payments.length===1?'':'s'} applied this month · ${hEsc(scopeLabel())}</div></div>
       <div class="kpi"><div class="label">Source</div><div class="value" style="font-size:15px;">${hEsc(dataSourcesLabel())}</div><div class="sub">${dataSourcesLive() ? 'Posts automatically when a payment is applied' : 'Not connected yet'}</div></div>
-      <div class="kpi"><div class="label">${officesWord()} Reporting</div><div class="value">${OFFICE_LOCATIONS.filter(o => records.some(r => r.officeLocation === o)).length}/${OFFICE_LOCATIONS.length}</div><div class="sub">${Object.keys(DEPARTMENT_LABELS).filter(d => records.some(r => r.department === d)).length}/${Object.keys(DEPARTMENT_LABELS).length} ${TENANT_DEPTS_CUSTOM ? 'businesses' : 'departments'} with payments</div></div>
+      <div class="kpi"><div class="label">${officesWord()} Reporting</div><div class="value">${OFFICE_LOCATIONS.filter(o => records.some(r => r.officeLocation === o)).length}/${OFFICE_LOCATIONS.length}</div><div class="sub">${filesCharts() ? 'company files with payments this month' : Object.keys(DEPARTMENT_LABELS).filter(d => records.some(r => r.department === d)).length + '/' + Object.keys(DEPARTMENT_LABELS).length + ' ' + (TENANT_DEPTS_CUSTOM ? 'businesses' : 'departments') + ' with payments'}</div></div>
     `;
     const cct = document.getElementById('collected-chart-title');
     if(bizCharts()){
