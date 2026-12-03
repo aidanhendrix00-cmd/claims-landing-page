@@ -817,9 +817,12 @@ const ACCOUNT_REPORTS_SCRIPT = `<script>
   function localDay(d){ var x = d || new Date(); return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0'); }
   function today(){ return localDay(); }
   function custom(){ return !!(R.me && R.me.departments && Object.keys(R.me.departments).length && R.me.integrationMode); }
-  function cityWord(){ return R.me && R.me.integrationMode === 'quickbooks' ? 'City' : 'Office'; }
+  function cityWord(){ if (legal()) return 'IES file'; return R.me && R.me.integrationMode === 'quickbooks' ? 'City' : 'Office'; }
+  function cityWordPlural(){ var w = cityWord(); return w === 'IES file' ? 'IES files' : (w === 'City' ? 'cities' : 'offices'); }
   function bizWord(){ return R.me && R.me.integrationMode === 'quickbooks' ? 'Business' : 'Department'; }
-  function officeLabel(k){ var o = (R.me && R.me.offices) || {}; return o[k] || (k ? String(k).replace(/_/g, ' ') : ''); }
+  function officeLabel(k){ var f = fileNames(); if (f[k]) return f[k]; var o = (R.me && R.me.offices) || {}; return o[k] || (k ? String(k).replace(/_/g, ' ') : ''); }
+  // Revolve: the IES / QuickBooks company file each invoice came from (/api/me.files), named by the file.
+  function fileNames(){ var m = {}; if (legal() && R.me && Array.isArray(R.me.files)) R.me.files.forEach(function(f){ if (f && f.key) m[f.key] = m[f.key] ? m[f.key] + ' / ' + f.name : f.name; }); return m; }
   function deptLabel(k){ var d = (R.me && R.me.departments) || {}; return d[k] || (k ? String(k).replace(/_/g, ' ') : ''); }
   var PAYER = { insurance: 'Insurance', pm: 'Commercial or Property Management', private: 'Private Pay' };
   var STATUS = { in_progress: 'In Progress', work_completed: 'Work Completed', in_ar: 'In A/R', paid: 'Paid', ar_sent: 'In A/R', completed: 'Work Completed' };
@@ -887,10 +890,11 @@ const ACCOUNT_REPORTS_SCRIPT = `<script>
   function legal(){ return !!(R.me && R.me.features && R.me.features.claimsOps); }
   // The claims-operations pack reports by business only: no City filter,
   // no City column, aging grouped by business.
-  function noCity(){ return legal(); }
+  function noCity(){ return false; }
+  function noBiz(){ return legal(); }
   function dncWord(){ return legal() ? 'Sent to Legal (DNC)' : 'Sent to collections'; }
-  function statusOpts(){ var o = [['all', 'Default for the report'], ['open', 'Open only'], ['paid', 'Paid only'], ['collections', dncWord()], ['escalated', 'Escalated'], ['replied', 'Replied']]; if(legal()) o = o.concat([['partial', 'Partial payment'], ['follow-up', 'Follow-up due'], ['overdue', 'Overdue (5+ business days)'], ['legal', 'Sent to Legal'], ['demand', 'Demand letter sent'], ['lien', 'Lien filed'], ['sensitive', 'Sensitive customer'], ['baddebt', 'Bad debt (written off)'], ['flagged', 'Escalated / NOIL / Demand / Legal']]).concat(Object.keys(CLAIM_STATUS).map(function(k){ return ['cs-' + k, 'Claim status: ' + CLAIM_STATUS[k]]; })); return o; }
-  function statusWord(k){ if(k.indexOf('cs-') === 0) return 'Claim status: ' + (CLAIM_STATUS[k.slice(3)] || k.slice(3)); return { open: 'Open only', paid: 'Paid only', collections: dncWord(), escalated: 'Escalated', replied: 'Replied', partial: 'Partial payment', 'follow-up': 'Follow-up due', flagged: 'Escalated / NOIL / Demand / Legal' }[k] || k; }
+  function statusOpts(){ var o = [['all', 'Default for the report'], ['open', 'Open only'], ['paid', 'Paid only'], ['collections', dncWord()], ['escalated', 'Escalated'], ['replied', 'Replied']]; if(legal()) o = o.concat([['partial', 'Partial payment'], ['follow-up', 'Follow-up due'], ['overdue', 'Overdue (5+ business days)'], ['legal', 'Sent to Legal'], ['demand', 'Demand letter sent'], ['lien', 'Lien filed'], ['sensitive', 'Sensitive customer'], ['credits', 'Customers with credit'], ['baddebt', 'Bad debt (written off)'], ['flagged', 'Escalated / NOIL / Demand / Legal']]).concat(Object.keys(CLAIM_STATUS).map(function(k){ return ['cs-' + k, 'Claim status: ' + CLAIM_STATUS[k]]; })); return o; }
+  function statusWord(k){ if(k.indexOf('cs-') === 0) return 'Claim status: ' + (CLAIM_STATUS[k.slice(3)] || k.slice(3)); return { open: 'Open only', paid: 'Paid only', collections: dncWord(), escalated: 'Escalated', replied: 'Replied', partial: 'Partial payment', 'follow-up': 'Follow-up due', credits: 'Customers with credit', flagged: 'Escalated / NOIL / Demand / Legal' }[k] || k; }
   var PAYER_OPTS = [['insurance', 'Insurance'], ['pm', 'Commercial or Property Management'], ['private', 'Private Pay']];
   function chipRow(id, opts, picked, multi, allLabel){
     var el = $(id); if(!el) return;
@@ -909,6 +913,7 @@ const ACCOUNT_REPORTS_SCRIPT = `<script>
     var acc = me.access || {};
     var myCities = acc.offices || (acc.office ? [acc.office] : null);
     var cities = Object.keys(me.offices || {}).filter(function(k){ return !myCities || myCities.indexOf(k) !== -1; }).map(function(k){ return [k, me.offices[k]]; });
+    var fn = fileNames(); if (legal() && Object.keys(fn).length) { cities = Object.keys(fn).filter(function(k){ return !myCities || myCities.indexOf(k) !== -1; }).map(function(k){ return [k, fn[k]]; }); cities.sort(function(a, b){ return String(a[1]).localeCompare(String(b[1])); }); }
     var bizs = Object.keys(me.departments || {}).map(function(k){ return [k, me.departments[k]]; });
     SEL.city = SEL.city.filter(function(k){ return !!(me.offices || {})[k]; });
     SEL.biz = SEL.biz.filter(function(k){ return !!(me.departments || {})[k]; });
@@ -916,8 +921,9 @@ const ACCOUNT_REPORTS_SCRIPT = `<script>
     if(types.indexOf(SEL.type) === -1) SEL.type = types[0];
     chipRow('rptType', types.map(function(k){ return [k, REPORTS[k].label]; }), SEL.type, false);
     if(noCity()){ SEL.city = []; var cityField = $('rptCity') && $('rptCity').parentNode; if(cityField) cityField.style.display = 'none'; document.querySelectorAll('[data-feat-hide="claimsOps"]').forEach(function(el){ el.style.display = 'none'; }); }
-    else chipRow('rptCity', cities, SEL.city, true, 'All ' + (cityWordV === 'City' ? 'cities' : 'offices'));
-    chipRow('rptBiz', bizs, SEL.biz, true, 'All ' + (bizWordV === 'Business' ? 'businesses' : 'departments'));
+    else chipRow('rptCity', cities, SEL.city, true, 'All ' + cityWordPlural());
+    if(noBiz()){ SEL.biz = []; var bizField = $('rptBiz') && $('rptBiz').parentNode; if(bizField) bizField.style.display = 'none'; }
+    else chipRow('rptBiz', bizs, SEL.biz, true, 'All ' + (bizWordV === 'Business' ? 'businesses' : 'departments'));
     chipRow('rptPayer', PAYER_OPTS, SEL.payer, true, 'All payers');
     chipRow('rptStatus', statusOpts(), SEL.status, false);
     syncDateLabel();
@@ -960,6 +966,7 @@ const ACCOUNT_REPORTS_SCRIPT = `<script>
     if(f.status === 'demand' && !a.demandLetterSentAt) return false;
     if(f.status === 'lien' && !a.lienFiled) return false;
     if(f.status === 'sensitive' && !a.sensitive) return false;
+    if(f.status === 'credits' && !(Number(a.creditOnAccount || 0) > 0.005)) return false;
     if(f.status === 'baddebt' && !a.badDebt) return false;
     if(f.status === 'flagged' && !flagsOf(a).length) return false;
     if(f.status.indexOf('cs-') === 0 && String(a.claimStatus || '') !== f.status.slice(3)) return false;
@@ -1076,8 +1083,8 @@ const ACCOUNT_REPORTS_SCRIPT = `<script>
   function totals(list){ var inv = 0, paid = 0, due = 0; list.forEach(function(a){ inv += Number(a.amount || 0); paid += Number(a.paidAmount || 0); due += balance(a); }); return list.length + ' invoice' + (list.length === 1 ? '' : 's') + ' · ' + money(inv) + ' invoiced · ' + money(paid) + ' paid · ' + money(due) + ' still due'; }
   function subtitle(f){
     var bits = [];
-    if(!noCity()) bits.push(f.city === 'all' ? ('All ' + (cityWord() === 'City' ? 'cities' : 'offices')) : f.city.map(officeLabel).join(', '));
-    bits.push(f.biz === 'all' ? ('All ' + (bizWord() === 'Business' ? 'businesses' : 'departments')) : f.biz.map(deptLabel).join(', '));
+    if(!noCity()) bits.push(f.city === 'all' ? ('All ' + cityWordPlural()) : f.city.map(officeLabel).join(', '));
+    if(!noBiz()) bits.push(f.biz === 'all' ? ('All ' + (bizWord() === 'Business' ? 'businesses' : 'departments')) : f.biz.map(deptLabel).join(', '));
     if(f.payer !== 'all') bits.push(f.payer.map(function(p){ return PAYER[p] || p; }).join(', '));
     if(f.status !== 'all') bits.push(statusWord(f.status));
     if(f.from || f.to) bits.push((REPORTS[f.type].dateField || 'Date') + ' ' + (f.from ? fmtDay(f.from) : 'start') + ' – ' + (f.to ? fmtDay(f.to) : 'today'));
