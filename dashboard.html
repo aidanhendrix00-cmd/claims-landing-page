@@ -4141,7 +4141,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
         const applied = groups.reduce(function(a, g){ return a + (g.creditApplied || 0); }, 0);
         const netTot = groups.reduce(function(a, g){ return a + (g.netTotal || 0); }, 0);
         items.splice(2, 0, { label: 'Total A/R outstanding', value: money2(netTot), sub: money2(openTot) + ' open invoices \u2212 ' + money2(applied) + ' credits netted', title: 'Open invoices less the unapplied payments and credit memos QuickBooks holds for those customers, never below zero per account. This is the figure the QuickBooks / IES A/R aging ties to.' });
-        (function(){ const byCust = {}; u.forEach(function(x){ if (x.kind === 'journal' && Number(x.amount || 0) <= 0) return; byCust[acctKey(x.parentName || x.customerName || '')] = 1; }); const nCust = Object.keys(byCust).length; const nothingOpen = Math.max(0, t - applied); items.push({ label: 'Customers with credit', value: nCust.toLocaleString(), sub: money2(t) + ' of credit in QuickBooks (' + u.filter(function(x){ return x.kind === 'payment'; }).length + ' unapplied payments, ' + u.filter(function(x){ return x.kind !== 'payment' && x.kind !== 'journal'; }).length + ' credit memos' + (u.some(function(x){ return x.kind === 'journal'; }) ? ', ' + u.filter(function(x){ return x.kind === 'journal'; }).length + ' other A/R items' : '') + '); ' + money2(nothingOpen) + ' on customers with nothing open - overpayment or refund due', title: 'Customers QuickBooks holds credit for: an unapplied payment, a credit memo, or an overpayment. The part that offsets open invoices is netted in Total A/R outstanding; the rest stays on the Unapplied Payments & Credit Memos tab and is flagged on the account. Filter any tab with Show: Customers with credit.' }); })();
+        (function(){ const gidx = unappliedGroupIndex(); let nCust = 0; Object.keys(gidx).forEach(function(k){ const rows = gidx[k].filter(creditInScope); if (rows.length && unappliedTotal(rows) > 0.005) nCust++; }); const nothingOpen = Math.max(0, t - applied); items.push({ label: 'Customers with credit', value: nCust.toLocaleString(), sub: money2(t) + ' of credit in QuickBooks (' + u.filter(function(x){ return x.kind === 'payment'; }).length + ' unapplied payments, ' + u.filter(function(x){ return x.kind !== 'payment' && x.kind !== 'journal'; }).length + ' credit memos' + (u.some(function(x){ return x.kind === 'journal'; }) ? ', ' + u.filter(function(x){ return x.kind === 'journal'; }).length + ' other A/R items' : '') + '); ' + money2(nothingOpen) + ' on customers with nothing open - overpayment or refund due', title: 'Customers QuickBooks holds credit for: an unapplied payment, a credit memo, or an overpayment. The part that offsets open invoices is netted in Total A/R outstanding; the rest stays on the Unapplied Payments & Credit Memos tab and is flagged on the account. Filter any tab with Show: Customers with credit.' }); })();
       }
       else { const pc = open.filter(isPartiallyPaid).length; items.push({ label: 'Partially paid', value: pc.toLocaleString(), sub: 'open invoices with a payment on them' }); }
     } else if (name === 'sheet') {
@@ -5074,10 +5074,18 @@ function todoRowHTML(item, num, priority){
       const rows = (key === 'baddebt' || ((key === 'creditmemo' || key === 'unapplied' || key === 'credits') && view === 'accounts') ? visibleInvoices() : open).filter(test);
       let bal = 0; const customers = {};
       rows.forEach(function(inv){ bal += (key === 'baddebt' ? writtenOff(inv) : balanceDue(inv)); customers[acctKey(inv.customerName || inv.name)] = 1; });
-      // Customers with credit: on the Accounts tab also count the customers that have credit and nothing open (overpayment / refund due).
-      if (key === 'credits' && view === 'accounts') { (state.unapplied || []).filter(creditInScope).forEach(function(x){ if (x.kind !== 'journal' || Number(x.amount || 0) > 0) customers[acctKey(x.parentName || x.customerName || '')] = 1; }); }
-      if (key === 'creditmemo' || key === 'unapplied' || key === 'credits') { bal = 0; Object.keys(customers).forEach(function(k){ const u = unappliedSummary(k); if (u) bal += (key === 'creditmemo' ? u.cmTotal : (key === 'unapplied' ? u.payTotal : (u.payTotal + u.cmTotal))); }); }
-      const n = view === 'accounts' ? Object.keys(customers).length : rows.length;
+      let n = view === 'accounts' ? Object.keys(customers).length : rows.length;
+      if (key === 'creditmemo' || key === 'unapplied' || key === 'credits') {
+        bal = 0;
+        if (view === 'accounts') {
+          // Count exactly the rows the Accounts tab shows under this status (credit-only customers included), rolled up the same way.
+          const gs = accountGroups(false, true).filter(function(g){ return acctMatchesStatus(g, key); });
+          n = gs.length;
+          gs.forEach(function(g){ const u = unappliedSummaryOf(g.credits || []); if (u) bal += (key === 'creditmemo' ? u.cmTotal : (key === 'unapplied' ? u.payTotal : (g.creditTotal || 0))); });
+        } else {
+          Object.keys(customers).forEach(function(k){ const u = unappliedSummary(k); if (u) bal += (key === 'creditmemo' ? u.cmTotal : (key === 'unapplied' ? u.payTotal : (u.payTotal + u.cmTotal))); });
+        }
+      }
       const unit = view === 'accounts' ? (n === 1 ? ' account' : ' accounts') : (n === 1 ? ' invoice' : ' invoices');
       const amtWord = key === 'baddebt' ? ' written off' : '';
       btn.querySelector('.qs-meta').textContent = n.toLocaleString() + unit + ' \u00b7 $' + bal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + amtWord;
@@ -6923,6 +6931,17 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
   // includeCreditOnly: also return customers that hold a credit in QuickBooks
   // but have no invoice at all (flagged creditOnly, A/R $0.00). Only the
   // credit filters on the Accounts tab ask for these; A/R totals never do.
+  // Does an account (as the Accounts tab groups it) belong under a Show: status?
+  // The quick-status chips count with this same test, so the chip always equals the rows.
+  function acctMatchesStatus(g, status){
+    const cr = g.credits || [];
+    // A customer "with credit" is one whose credits net above zero at the account level (a credit memo offset by a journal entry is not credit).
+    if(status === 'credits') return cr.length > 0 && (g.creditTotal || 0) > 0.005;
+    if(g.invoices.some(function(inv){ return statusShowMatches(inv, status); })) return true;
+    if(status === 'unapplied') return cr.some(function(u){ return u.kind === 'payment'; });
+    if(status === 'creditmemo') return cr.some(function(u){ return u.kind !== 'payment' && u.kind !== 'journal'; });
+    return false;
+  }
   function accountGroups(allInvoices, includeCreditOnly){
     const f = acctsFilters();
     const groups = {};
@@ -7016,7 +7035,7 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     const creditFilter = acctStatus === 'credits' || acctStatus === 'unapplied' || acctStatus === 'creditmemo';
     let groups = accountGroups(false, creditFilter);
     if(!f.includePaid && acctStatus !== 'baddebt' && !creditFilter) groups = groups.filter(acctHasAR);
-    if(acctStatus !== 'all' && claimsOps()) groups = groups.filter(function(g){ return g.invoices.some(function(inv){ return statusShowMatches(inv, acctStatus); }) || (acctStatus === 'unapplied' && (g.credits || []).some(function(u){ return u.kind === 'payment'; })) || (acctStatus === 'creditmemo' && (g.credits || []).some(function(u){ return u.kind !== 'payment'; })) || (acctStatus === 'credits' && (g.credits || []).length > 0); });
+    if(acctStatus !== 'all' && claimsOps()) groups = groups.filter(function(g){ return acctMatchesStatus(g, acctStatus); });
     const q = f.search.trim().toLowerCase();
     if(q) groups = groups.filter(function(g){ return g.name.toLowerCase().indexOf(q) !== -1 || Object.keys(g.subs).join(' ').toLowerCase().indexOf(q) !== -1 || Object.keys(g.biz).join(' ').toLowerCase().indexOf(q) !== -1 || String(g.contact || '').toLowerCase().indexOf(q) !== -1; });
     const byName = function(a, b){ return nameCompare(a.name, b.name); };
