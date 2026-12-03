@@ -6043,8 +6043,8 @@ function todoRowHTML(item, num, priority){
     const deptRecords = monthInvoices.filter(inv => !mtdSelectedOffices.length || mtdSelectedOffices.indexOf(inv.officeLocation) !== -1).map(toRecord);
     const total = records.reduce((s,r) => s + r.amount, 0);
     const selectionNote = (mtdSelectedOffices.length || mtdSelectedDepts.length)
-      ? [mtdSelectedOffices.map(o => OFFICE_LABELS[o] || o).join(', '), mtdSelectedDepts.map(d => DEPARTMENT_LABELS[d] || d).join(', ')].filter(Boolean).join(' \u00b7 ')
-      : 'All ' + (TENANT_DEPTS_CUSTOM ? 'cities and businesses' : 'offices and departments');
+      ? [mtdSelectedOffices.map(o => (filesCharts() ? fileLabel(o) : OFFICE_LABELS[o]) || o).join(', '), mtdSelectedDepts.map(d => DEPARTMENT_LABELS[d] || d).join(', ')].filter(Boolean).join(' \u00b7 ')
+      : 'All ' + (claimsOps() ? 'IES files and businesses' : (TENANT_DEPTS_CUSTOM ? 'cities and businesses' : 'offices and departments'));
     document.getElementById('mtd-kpis').innerHTML = `
       <div class="kpi"><div class="label">Invoiced &mdash; ${monthLabel()}</div><div class="value">$${total.toLocaleString(undefined,{maximumFractionDigits:0})}</div><div class="sub">${records.length} invoice${records.length===1?'':'s'} dated this month \u00b7 ${hEsc(selectionNote)}</div></div>
       <div class="kpi"><div class="label">Data Sources</div><div class="value" style="font-size:15px;">${hEsc(dataSourcesLabel())}</div><div class="sub">${dataSourcesLive() ? 'Synced automatically, no manual entry' : 'Not connected yet'}</div></div>
