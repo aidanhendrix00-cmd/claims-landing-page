@@ -1159,7 +1159,7 @@
 
     <!-- ===================== REPORT VIEW ===================== -->
     <section class="view" id="view-report">
-      <div class="topbar"><div><h1>Aging Report</h1><p>Outstanding receivables by age bucket and by office / business &#8212; and every account that still carries a balance, by office and department</p></div></div>
+      <div class="topbar"><div><h1>Aging Report</h1><p>Outstanding receivables by age bucket and by <span data-feat-hide="claimsOps">office / business</span><span data-feat="claimsOps" style="display:none;">IES file</span> &#8212; and every account that still carries a balance<span data-feat-hide="claimsOps">, by office and department</span></p></div></div>
       <div class="mtd-filters" data-scope-panel="report"></div>
       <div class="report-grid">
         <div class="report-card"><h3>By Age Bucket</h3><div class="age-legend"><span><i style="background:#2E9E5B;"></i>0&ndash;30 days</span><span><i style="background:#E0B61A;"></i>31&ndash;60 days</span><span><i style="background:#C94C4C;"></i>61&ndash;90+ days</span></div><div id="report-age"></div></div>
@@ -1171,7 +1171,7 @@
 
     <!-- ===================== INVOICED MONTH TO DATE VIEW ===================== -->
     <section class="view" id="view-invoicedmtd">
-      <div class="topbar"><div><h1>Invoiced Month to Date</h1><p>Synced automatically from NetSuite &amp; your CRM &#8212; sorted by office location, broken down by department</p></div></div>
+      <div class="topbar"><div><h1>Invoiced Month to Date</h1><p>Synced automatically from NetSuite &amp; your CRM &#8212; <span data-feat-hide="claimsOps">sorted by office location, broken down by department</span><span data-feat="claimsOps" style="display:none;">broken down by IES file</span></p></div></div>
       <div class="kpis" id="mtd-kpis"></div>
       <div class="mtd-filters" id="mtd-filters" data-scope-panel="mtd" data-scope-bars="1"></div>
       <div class="report-card" style="margin-bottom:18px;" id="mtd-city-card">
