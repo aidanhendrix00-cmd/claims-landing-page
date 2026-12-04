@@ -8082,6 +8082,14 @@ const attachments = [{ filename: fileName, contentType: 'application/pdf', base6
 if (body.attachInvoicePdf !== false) {
 try { (await qboInvoicePdfAttachments(env, accounts, 10, pdfBytes.byteLength)).forEach(function (x) { attachments.push(x); }); } catch (e) {}
 }
+// Documents stored on any invoice of the statement, ticked in the draft.
+let skippedDocs = [];
+if (Array.isArray(body.documentIds) && body.documentIds.length) {
+const soFar = attachments.reduce(function (n, a) { return n + Math.floor(String(a.base64 || '').length * 3 / 4); }, 0);
+const docAtt = await loadSendAttachments(env, user, accounts.map(function (a) { return a.id; }), body.documentIds, soFar);
+docAtt.attachments.forEach(function (x) { attachments.push(x); });
+skippedDocs = docAtt.skipped;
+}
 // Every statement email to this customer account goes on one thread.
 const acctThreadRow = await threadLoad(env, user.tenant_id, threadKeyAccount(customerName));
 const acctJoin = threadJoin(acctThreadRow, mailbox, subject);
@@ -8157,7 +8165,7 @@ author_name: who, source: 'dashboard'
 }).catch(function () {});
 await logUserActivity(env, user, a, 'followup', 'Outreach via Accounts - account statement sent to ' + to + ' - "' + subjectUsed + '" (' + accounts.length + ' invoice' + (accounts.length === 1 ? '' : 's') + ' for ' + customerName + ')' + (sentVia === 'mailbox' ? ' from their own mailbox' : ''));
 }
-return json({ ok: true, via: sentVia, to: to, subject: subjectUsed, threaded: acctJoin.joined, sentFrom: sentVia === 'mailbox' ? (mailbox && mailbox.email) : sender.from, invoices: accounts.length, statement: statementRow ? statementToJson(statementRow) : null });
+return json({ ok: true, via: sentVia, to: to, subject: subjectUsed, threaded: acctJoin.joined, sentFrom: sentVia === 'mailbox' ? (mailbox && mailbox.email) : sender.from, invoices: accounts.length, attached: attachments.map(function (a) { return a.filename; }), skipped: skippedDocs, statement: statementRow ? statementToJson(statementRow) : null });
 }
 
 // Admins register their company's sending domain, get the DNS records to add,
@@ -8568,11 +8576,17 @@ out.push({ filename: pdf.filename, contentType: 'application/pdf', base64: bytes
 }
 return out;
 }
-async function loadSendAttachments(env, user, accountId, documentIds) {
+// accountId may be one id or a list (a statement covers several invoices);
+// alreadyBytes counts attachments added before these so the total stays
+// under the limit.
+async function loadSendAttachments(env, user, accountId, documentIds, alreadyBytes) {
 const ids = (Array.isArray(documentIds) ? documentIds : []).map(function (v) { return String(v); }).filter(function (v) { return /^[0-9]+$/.test(v); }).slice(0, 10);
 if (!ids.length) return { attachments: [], skipped: [] };
-const rows = await pgSelect(env, 'documents', 'tenant_id=' + pgEq(user.tenant_id) + '&account_id=' + pgEq(accountId) + '&id=in.(' + ids.join(',') + ')&select=id,file_name,content_type,size_bytes,storage_path') || [];
-const attachments = []; const skipped = []; let total = 0;
+const acctIds = (Array.isArray(accountId) ? accountId : [accountId]).map(function (v) { return String(v); }).filter(function (v) { return /^[0-9]+$/.test(v); });
+if (!acctIds.length) return { attachments: [], skipped: [] };
+const acctFilter = acctIds.length === 1 ? '&account_id=' + pgEq(acctIds[0]) : '&account_id=in.(' + acctIds.join(',') + ')';
+const rows = await pgSelect(env, 'documents', 'tenant_id=' + pgEq(user.tenant_id) + acctFilter + '&id=in.(' + ids.join(',') + ')&select=id,file_name,content_type,size_bytes,storage_path') || [];
+const attachments = []; const skipped = []; let total = Number(alreadyBytes || 0);
 for (const row of rows) {
 const size = Number(row.size_bytes || 0);
 if (total + size > ATTACH_TOTAL_LIMIT) { skipped.push(row.file_name); continue; }
