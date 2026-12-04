@@ -6722,6 +6722,10 @@ const checkpoints = cadenceCheckpointsFor(settings);
 const cadenceToday = todayCentral();
 const weekAgo = new Date(now.getTime() - 7 * 86400000).toISOString();
 
+// ---- Pass 1: which open invoices may be contacted at all -----------------
+// Everything that disqualifies an invoice is decided here, once, so the
+// grouping below only ever sees invoices the cadence is allowed to touch.
+const eligible = [];
 for (const account of accounts) {
 // Another teammate's cadence owns this account (see cadenceYieldsTo).
 if (cadenceYieldsTo(settings, scopeOwner, peers, account)) { summary.yielded++; continue; }
@@ -6734,141 +6738,270 @@ if (!account.invoiced_at) { summary.skipped++; continue; }
 if (isFutureDated(account, cadenceToday)) { summary.skipped++; continue; }
 const balance = Number(account.amount || 0) - Number(account.paid_amount || 0);
 if (balance <= 0) { summary.skipped++; continue; }
-
 const ageDays = Math.floor((now.getTime() - new Date(account.invoiced_at).getTime()) / 86400000);
 if (ageDays < 1) { summary.skipped++; continue; }
 summary.considered++;
-
-// The highest checkpoint that is due but not yet logged. Older ones are
-// treated as already past so a new invoice does not fire a burst of emails.
-const due = checkpoints.filter(function (c) { return c.day <= ageDays; }).pop();
-if (!due) { summary.skipped++; continue; }
-
-const already = await pgSelectOne(env, 'invoice_comms',
-'account_id=' + pgEq(account.id) + '&cadence_day=' + pgEq(due.day) + '&select=id,status'
-);
-// A checkpoint that was only blocked (no address / no connected mailbox) is
-// retried once the block clears; anything else counts as handled.
-const retryable = !!(already && (already.status === 'no_sender' || already.status === 'no_recipient'));
-if (already && !retryable) { summary.skipped++; continue; }
-const retryRowId = retryable ? already.id : null;
-
-const recent = await pgSelect(env, 'invoice_comms',
-'account_id=' + pgEq(account.id) + '&sent_at=gte.' + encodeURIComponent(weekAgo) + '&status=' + pgEq('sent') + '&select=id'
-) || [];
-const weeklyCap = (settings.max_per_week === null || settings.max_per_week === undefined) ? 2 : Number(settings.max_per_week);
-if (recent.length >= weeklyCap) { summary.skipped++; continue; }
-
-const recipient = cadenceRecipient(account);
-const to = (account.contact_email || '').trim();
-// The weekly cap is also per customer, not only per invoice: a customer
-// with twenty open invoices still gets at most max_per_week automated
-// emails a week in total, from any teammate's cadence.
-if (to) {
-const recentToCustomer = await pgSelect(env, 'invoice_comms',
-'tenant_id=' + pgEq(settings.tenant_id) + '&recipient_email=' + pgEq(to) + '&sent_at=gte.' + encodeURIComponent(weekAgo) + '&status=' + pgEq('sent') + '&select=id&limit=' + (weeklyCap + 1)
-) || [];
-if (recentToCustomer.length >= weeklyCap) { summary.skipped++; continue; }
+// The highest checkpoint that is due. Older ones are treated as already
+// past so a new invoice does not fire a burst of emails.
+const due = checkpoints.filter(function (c) { return c.day <= ageDays; }).pop() || null;
+eligible.push({ account: account, balance: balance, ageDays: ageDays, due: due });
 }
 
-// Held for review, no deliverable address, or (own-sender companies) no
-// connected mailbox: log it and flag the account so it surfaces in the queue
-// instead of silently doing nothing.
+// ---- Pass 2: one email per customer ---------------------------------------
+// Invoices are grouped by the person who will receive the email (the contact
+// address) under the QuickBooks customer (sub-customers roll up to their
+// parent). A customer with one open invoice gets the usual single-invoice
+// follow-up; a customer with several gets ONE email carrying their whole
+// account statement - every open invoice, dated, aged and totalled - never a
+// separate email per invoice. Every open invoice is touched at least weekly:
+// a group is due when any of its invoices has reached a new checkpoint or has
+// not been included in a sent email for seven days, and it is sent at most
+// once in any seven days, so the rhythm is one statement a week per customer.
+// Demand letters and Notices of Intent to Lien stay per invoice (they are
+// formal letters about one invoice) and count toward the same weekly limit.
+const groups = {};
+for (const item of eligible) {
+const a = item.account;
+const to = (a.contact_email || '').trim().toLowerCase();
+const custName = (a.qbo_parent || a.customer_name || '').trim();
+const key = customerKey(custName) + '|' + to;
+if (!groups[key]) groups[key] = { key: key, name: custName || (a.customer_name || 'your account'), to: (a.contact_email || '').trim(), items: [] };
+groups[key].items.push(item);
+}
+const weeklyCap = (settings.max_per_week === null || settings.max_per_week === undefined) ? 2 : Number(settings.max_per_week);
 const noOwnSender = ownSenderRequired && !ownerHasOwnAddress;
-if (settings.require_review || !to || noOwnSender) {
-if (retryRowId) { summary.skipped++; continue; } // still blocked, already logged
+const ownerLabel = (cadenceOwner ? String(cadenceOwner.full_name || cadenceOwner.email).slice(0, 140) + ' (automated)' : 'clAIms automation');
+const money = function (v) { return '$' + Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+
+// Sends one email (statement or single-invoice letter) and logs it against
+// every invoice it covers, so each invoice's ledger shows the touch and the
+// weekly rule can see it.
+async function cadenceDeliver(group, items, kind, cadenceDayOf, subject, html, threadKey, recipient, noteFor, activityKind, activityText) {
+const to = group.to;
+const primary = items[0].account;
+const thread = await threadLoad(env, settings.tenant_id, threadKey);
+const join = threadJoin(thread, ownerMailbox, subject);
+let result = null;
+try {
+if (ownerMailbox) {
+result = await sendViaMailbox(env, ownerMailbox, { to: to, subject: join.subject, html: html, fromName: quoteDisplayName(ownerSig.name || cadenceOwner.full_name || ownerMailbox.email), thread: join.thread });
+if (result && !result.ok && result.needsReconnect) result = { ok: false, error: 'Connected mailbox needs to be reconnected' };
+} else {
+result = await sendEmail(env, {
+to: to, subject: join.subject, html: html, kind: 'cadence_' + kind,
+tenantId: settings.tenant_id, userId: cadenceOwner ? cadenceOwner.id : undefined,
+from: ownerSender ? ownerSender.from : OPERATIONS_FROM_EMAIL,
+replyTo: settings.reply_to || (ownerSender ? ownerSender.replyTo : undefined) || undefined,
+thread: join.thread
+});
+}
+} catch (e) { result = { ok: false, error: String(e) }; }
+const ok = !!(result && result.ok);
+if (ok) await threadRecord(env, settings.tenant_id, threadKey, ownerMailbox, result, join.subject, thread);
+for (const it of items) {
+const a = it.account;
+const commRow = {
+tenant_id: settings.tenant_id, account_id: a.id, cadence_day: cadenceDayOf(it),
+kind: kind, recipient_role: recipient.role, recipient_email: to,
+subject: join.subject, status: ok ? 'sent' : 'failed',
+body: a.id === primary.id ? String(html || '').slice(0, COMMS_BODY_LIMIT) : null,
+error: ok ? null : String((result && result.error) || 'Send failed')
+};
+if (it.retryRowId) { commRow.sent_at = now.toISOString(); await pgUpdate(env, 'invoice_comms', 'id=' + pgEq(it.retryRowId), commRow); }
+else { await pgInsert(env, 'invoice_comms', commRow); }
+if (!ok) continue;
+const patch = {
+follow_up_count: (parseInt(a.follow_up_count, 10) || 0) + 1,
+last_contact: now.toISOString().slice(0, 10),
+responded: a.responded || 'sent',
+last_follow_up_at: now.toISOString(),
+last_follow_up_by: ownerLabel,
+last_follow_up_kind: kind,
+updated_at: now.toISOString()
+};
+if (kind === 'noil') patch.noil_sent_at = now.toISOString();
+if (kind === 'demand_letter') patch.demand_letter_sent_at = now.toISOString();
+if (it.due && cadenceDayOf(it) === it.due.day) { const marks = Object.assign({}, a.cadence_sent || {}); marks[String(it.due.day)] = true; patch.cadence_sent = marks; }
+await pgUpdate(env, 'accounts', 'id=' + pgEq(a.id), patch);
+await pgInsert(env, 'account_notes', { occurred_at: new Date().toISOString(),
+tenant_id: settings.tenant_id, account_id: a.id,
+body: noteFor(it), author_name: 'clAIms automation', source: 'automation'
+}).catch(function () {});
+}
+if (ok) {
+summary.sent++;
+await logAutomationActivity(env, settings.tenant_id, primary, activityKind, activityText + ' - "' + join.subject + '"');
+} else {
+summary.failed++;
+}
+return ok;
+}
+
+// A send that cannot go out right now (held for review, no address, no
+// connected mailbox): logged once per invoice and surfaced on the account.
+async function cadenceHold(group, items, kind, cadenceDayOf, recipient, what) {
+const to = group.to;
 const holdStatus = settings.require_review ? 'held_for_review' : (!to ? 'no_recipient' : 'no_sender');
 const holdWhy = settings.require_review ? 'held for review before sending.' : (!to ? 'no contact email on file.' : 'waiting for ' + ((cadenceOwner && (cadenceOwner.full_name || cadenceOwner.email)) || 'the account owner') + ' to connect their email so it sends from their own address.');
+let logged = 0;
+for (const it of items) {
+if (it.retryRowId || it.heldRecently) continue; // still blocked, already logged
 await pgInsert(env, 'invoice_comms', {
-tenant_id: settings.tenant_id, account_id: account.id, cadence_day: due.day,
-kind: due.kind, recipient_role: recipient.role, recipient_email: to || null,
+tenant_id: settings.tenant_id, account_id: it.account.id, cadence_day: cadenceDayOf(it),
+kind: kind, recipient_role: recipient.role, recipient_email: to || null,
 subject: null, status: holdStatus,
 error: settings.require_review ? null : (!to ? 'No contact email on the account' : 'No connected mailbox for the sending user')
 });
 await pgInsert(env, 'account_notes', { occurred_at: new Date().toISOString(),
-tenant_id: settings.tenant_id, account_id: account.id,
-body: 'Day ' + due.day + ' cadence checkpoint reached (' + due.kind + ') - ' + holdWhy,
+tenant_id: settings.tenant_id, account_id: it.account.id,
+body: what + ' - ' + holdWhy,
 author_name: 'clAIms automation', source: 'automation'
 }).catch(function () {});
-summary.held++;
-continue;
+logged++;
+}
+if (logged) summary.held++; else summary.skipped++;
 }
 
-let subject = due.kind === 'noil' ? 'Notice of Intent to Lien - ' + (account.customer_name || 'Invoice')
-: due.kind === 'demand_letter' ? 'Demand for payment - ' + (account.customer_name || 'Invoice')
-: 'Outstanding invoice - ' + (account.customer_name || 'Invoice');
-let html = cadenceEmailBody(account, due, recipient, settings, balance, ownerSig);
-let demandSubject = null;
+for (const gk of Object.keys(groups)) {
+const group = groups[gk];
+group.items.sort(function (x, y) { return String(x.account.invoiced_at).localeCompare(String(y.account.invoiced_at)) || (Number(x.account.id) - Number(y.account.id)); });
+const to = group.to;
+const recipient = cadenceRecipient(group.items[0].account);
+
+// What this customer has already had from the cadence in the last seven
+// days (any invoice, any teammate), and per invoice.
+let sentToCustomer = 0, regularThisWeek = false;
+if (to) {
+const rows = await pgSelect(env, 'invoice_comms',
+'tenant_id=' + pgEq(settings.tenant_id) + '&recipient_email=' + pgEq(to) + '&sent_at=gte.' + encodeURIComponent(weekAgo) + '&status=' + pgEq('sent') + '&select=account_id,kind,sent_at&limit=200'
+) || [];
+// Count emails, not rows: a statement logs one row per invoice it covered.
+const stamps = {}; rows.forEach(function (r) { stamps[String(r.sent_at).slice(0, 16) + '|' + r.kind] = 1; });
+sentToCustomer = Object.keys(stamps).length;
+// Any cadence email this week (statement, follow-up or a formal letter) is
+// the customer's touch for the week; the next statement waits a full week.
+regularThisWeek = rows.length > 0;
+}
+for (const it of group.items) {
+const recent = await pgSelect(env, 'invoice_comms',
+'account_id=' + pgEq(it.account.id) + '&sent_at=gte.' + encodeURIComponent(weekAgo) + '&select=id,status,kind,cadence_day'
+) || [];
+it.touchedThisWeek = recent.some(function (r) { return r.status === 'sent'; });
+it.heldRecently = recent.some(function (r) { return r.status === 'held_for_review' || r.status === 'no_recipient' || r.status === 'no_sender'; });
+it.retryRowId = null;
+if (it.due) {
+const already = await pgSelectOne(env, 'invoice_comms', 'account_id=' + pgEq(it.account.id) + '&cadence_day=' + pgEq(it.due.day) + '&select=id,status');
+const retryable = !!(already && (already.status === 'no_sender' || already.status === 'no_recipient'));
+it.dueLogged = !!(already && !retryable);
+it.retryRowId = retryable ? already.id : null;
+} else { it.dueLogged = true; }
+}
+
+// Formal letters first, one invoice each: a demand letter or NOIL whose day
+// has come and has not been logged.
+for (const it of group.items) {
+if (!it.due || it.dueLogged) continue;
+if (it.due.kind !== 'demand_letter' && it.due.kind !== 'noil') continue;
+if (sentToCustomer >= weeklyCap) { summary.skipped++; continue; }
+const a = it.account; const due = it.due;
+const dayOf = function () { return due.day; };
+if (settings.require_review || !to || noOwnSender) {
+await cadenceHold(group, [it], due.kind, dayOf, recipient, 'Day ' + due.day + ' cadence checkpoint reached (' + due.kind + ')');
+continue;
+}
+let subject = due.kind === 'noil' ? 'Notice of Intent to Lien - ' + (a.customer_name || 'Invoice') : 'Demand for payment - ' + (a.customer_name || 'Invoice');
+let html = cadenceEmailBody(a, due, recipient, settings, it.balance, ownerSig);
 if (due.kind === 'demand_letter') {
 const tpl = demandTemplateOf(cadenceTenant);
 if (tpl) {
-const vals = demandMergeValues(account, balance, cadenceTenant, ownerSig, resolveOffices(cadenceTenant && cadenceTenant.offices), resolveDepartments(cadenceTenant && cadenceTenant.departments));
+const vals = demandMergeValues(a, it.balance, cadenceTenant, ownerSig, resolveOffices(cadenceTenant && cadenceTenant.offices), resolveDepartments(cadenceTenant && cadenceTenant.departments));
 html = '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#171717;max-width:600px;">' + emailTextToHtml(mergeDemandTemplate(tpl.body, vals)) + '</div>';
-if (tpl.subject) demandSubject = mergeDemandTemplate(tpl.subject, vals);
+if (tpl.subject) subject = mergeDemandTemplate(tpl.subject, vals);
 }
 }
-if (demandSubject) subject = demandSubject;
-const cadenceThreadRow = await threadLoad(env, settings.tenant_id, threadKeyInvoice(account.id));
-const cadenceJoin = threadJoin(cadenceThreadRow, ownerMailbox, subject);
-const cadenceSubject = cadenceJoin.subject;
-let result = null;
-try {
-if (ownerMailbox) {
-result = await sendViaMailbox(env, ownerMailbox, { to: to, subject: cadenceSubject, html: html, fromName: quoteDisplayName(ownerSig.name || cadenceOwner.full_name || ownerMailbox.email), thread: cadenceJoin.thread });
-if (result && !result.ok && result.needsReconnect) result = { ok: false, error: 'Connected mailbox needs to be reconnected' };
-} else {
-result = await sendEmail(env, {
-to: to, subject: cadenceSubject, html: html, kind: 'cadence_' + due.kind,
-tenantId: settings.tenant_id, userId: cadenceOwner ? cadenceOwner.id : undefined,
-from: ownerSender ? ownerSender.from : OPERATIONS_FROM_EMAIL,
-replyTo: settings.reply_to || (ownerSender ? ownerSender.replyTo : undefined) || undefined,
-thread: cadenceJoin.thread
-});
+const ok = await cadenceDeliver(group, [it], due.kind, dayOf, subject, html, threadKeyInvoice(a.id), recipient,
+function () { return 'Day ' + due.day + ' ' + (due.kind === 'noil' ? 'NOIL' : 'demand letter') + ' sent to ' + recipient.label + ' (' + to + ').'; },
+due.kind === 'noil' ? 'noil' : 'demand',
+'Day ' + due.day + ' ' + (due.kind === 'noil' ? 'NOIL' : 'demand letter') + ' sent automatically to ' + recipient.label + ' (' + to + ')');
+// A formal letter is this customer's touch for the week: the statement
+// resumes on the next weekly turn, with this invoice listed alongside the rest.
+if (ok) { sentToCustomer++; it.touchedThisWeek = true; regularThisWeek = true; }
 }
-} catch (e) { result = { ok: false, error: String(e) }; }
-if (result && result.ok) await threadRecord(env, settings.tenant_id, threadKeyInvoice(account.id), ownerMailbox, result, cadenceSubject, cadenceThreadRow);
 
-const commRow = {
-tenant_id: settings.tenant_id, account_id: account.id, cadence_day: due.day,
-kind: due.kind, recipient_role: recipient.role, recipient_email: to,
-subject: cadenceSubject, status: (result && result.ok) ? 'sent' : 'failed',
-body: String(html || '').slice(0, COMMS_BODY_LIMIT),
-error: (result && result.ok) ? null : String((result && result.error) || 'Send failed')
-};
-if (retryRowId) { commRow.sent_at = now.toISOString(); await pgUpdate(env, 'invoice_comms', 'id=' + pgEq(retryRowId), commRow); }
-else { await pgInsert(env, 'invoice_comms', commRow); }
-
-if (result && result.ok) {
-summary.sent++;
-const patch = {
-follow_up_count: (parseInt(account.follow_up_count, 10) || 0) + 1,
-last_contact: now.toISOString().slice(0, 10),
-responded: account.responded || 'sent',
-last_follow_up_at: now.toISOString(),
-last_follow_up_by: (cadenceOwner ? String(cadenceOwner.full_name || cadenceOwner.email).slice(0, 140) + ' (automated)' : 'clAIms automation'),
-last_follow_up_kind: due.kind,
-updated_at: now.toISOString()
-};
-if (due.kind === 'noil') patch.noil_sent_at = now.toISOString();
-if (due.kind === 'demand_letter') patch.demand_letter_sent_at = now.toISOString();
-const marks = Object.assign({}, account.cadence_sent || {});
-marks[String(due.day)] = true;
-patch.cadence_sent = marks;
-await pgUpdate(env, 'accounts', 'id=' + pgEq(account.id), patch);
-await pgInsert(env, 'account_notes', { occurred_at: new Date().toISOString(),
-tenant_id: settings.tenant_id, account_id: account.id,
-body: 'Day ' + due.day + ' follow-up sent to ' + recipient.label + ' (' + to + ').',
-author_name: 'clAIms automation', source: 'automation'
-}).catch(function () {});
-await logAutomationActivity(env, settings.tenant_id, account,
-due.kind === 'noil' ? 'noil' : (due.kind === 'demand_letter' ? 'demand' : 'followup'),
-'Day ' + due.day + ' ' + (due.kind === 'noil' ? 'NOIL' : due.kind === 'demand_letter' ? 'demand letter' : 'follow-up') +
-' sent automatically to ' + recipient.label + ' (' + to + ') - "' + subject + '"');
-} else {
-summary.failed++;
+// The regular touch: due when any invoice reached a new checkpoint or has
+// gone seven days without being included in an email; at most one in any
+// seven days per customer.
+const regular = group.items.filter(function (it) { return !(it.due && (it.due.kind === 'demand_letter' || it.due.kind === 'noil') && !it.dueLogged); });
+if (!regular.length) continue;
+const needs = regular.filter(function (it) { return (it.due && !it.dueLogged && it.due.kind !== 'demand_letter' && it.due.kind !== 'noil') || !it.touchedThisWeek; });
+if (!needs.length) { summary.skipped++; continue; }
+// One regular touch (statement or follow-up) in any seven days, and none
+// in a week that already carried a formal letter.
+if (regularThisWeek || sentToCustomer >= weeklyCap) { summary.skipped++; continue; }
+// Each invoice is logged under its checkpoint day when it reached one, or
+// under its age in days for a weekly touch (unique per day, so a held
+// weekly touch is not re-logged daily - see heldRecently).
+const dayOf = function (it) { return (it.due && !it.dueLogged && it.due.kind !== 'demand_letter' && it.due.kind !== 'noil') ? it.due.day : it.ageDays; };
+if (regular.length === 1) {
+const it = regular[0]; const a = it.account;
+const kind = (it.due && !it.dueLogged) ? it.due.kind : 'followup';
+const ck = (it.due && !it.dueLogged) ? it.due : { day: it.ageDays, kind: 'followup' };
+if (settings.require_review || !to || noOwnSender) {
+await cadenceHold(group, [it], kind, dayOf, recipient, (ck.kind === 'first_contact' ? 'Day ' + ck.day + ' first contact due' : 'Weekly follow-up due (day ' + it.ageDays + ')'));
+continue;
 }
+const subject = 'Outstanding invoice - ' + (a.customer_name || 'Invoice');
+const html = cadenceEmailBody(a, ck, recipient, settings, it.balance, ownerSig);
+await cadenceDeliver(group, [it], kind, dayOf, subject, html, threadKeyInvoice(a.id), recipient,
+function () { return 'Day ' + it.ageDays + ' follow-up sent to ' + recipient.label + ' (' + to + ').'; },
+'followup', 'Day ' + it.ageDays + ' follow-up sent automatically to ' + recipient.label + ' (' + to + ')');
+continue;
+}
+// Several open invoices: one account statement email.
+const total = regular.reduce(function (s, it) { return s + it.balance; }, 0);
+if (settings.require_review || !to || noOwnSender) {
+await cadenceHold(group, regular, 'statement', dayOf, recipient, 'Weekly account statement due (' + regular.length + ' open invoices, ' + money(total) + ')');
+continue;
+}
+const subject = 'Account statement - ' + group.name + ' (' + regular.length + ' open invoices)';
+const html = cadenceStatementBody(group.name, regular, recipient, settings, ownerSig, now);
+await cadenceDeliver(group, regular, 'statement', dayOf, subject, html, threadKeyAccount(group.name), recipient,
+function (it) { return 'Account statement sent to ' + recipient.label + ' (' + to + ') covering ' + regular.length + ' open invoices, ' + money(total) + '.'; },
+'followup', 'Account statement (' + regular.length + ' open invoices, ' + money(total) + ') sent automatically to ' + recipient.label + ' (' + to + ')');
 }
 return summary;
+}
+
+// The weekly account statement email: every open invoice for the customer,
+// oldest first, with its date, age and balance, and the total.
+function cadenceStatementBody(customerName, items, recipient, settings, sig, now) {
+const money = function (v) { return '$' + Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+const fmtDate = function (d) { try { return new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'America/Chicago' }); } catch (e) { return String(d || '').slice(0, 10); } };
+const who = escapeHtml(recipient.label);
+const name = escapeHtml(customerName || 'your account');
+const total = items.reduce(function (s, it) { return s + Number(it.balance || 0); }, 0);
+const oldest = items.reduce(function (m, it) { return Math.max(m, it.ageDays || 0); }, 0);
+const th = function (t, right) { return '<th style="text-align:' + (right ? 'right' : 'left') + ';padding:6px 10px;border-bottom:1px solid #D9D4C7;font-size:12px;color:#615D53;font-weight:600;">' + t + '</th>'; };
+const td = function (t, right, bold) { return '<td style="text-align:' + (right ? 'right' : 'left') + ';padding:6px 10px;border-bottom:1px solid #EEEBE3;font-size:13px;' + (bold ? 'font-weight:600;' : '') + '">' + t + '</td>'; };
+const rows = items.map(function (it) {
+const a = it.account;
+const ref = escapeHtml(a.invoice_number || ('INV-' + (10000 + a.id)));
+const job = a.customer_name && a.qbo_parent && customerKey(a.customer_name) !== customerKey(a.qbo_parent) ? '<div style="font-size:11px;color:#615D53;">' + escapeHtml(a.customer_name) + '</div>' : '';
+const claim = a.claim_number ? '<div style="font-size:11px;color:#615D53;">Claim ' + escapeHtml(a.claim_number) + '</div>' : '';
+return '<tr>' + td(ref + job + claim) + td(escapeHtml(fmtDate(a.invoiced_at))) + td(String(it.ageDays) + ' days', true) + td(escapeHtml(money(it.balance)), true, true) + '</tr>';
+}).join('');
+return '<div style="font-family:Arial,sans-serif;color:#171717;max-width:620px;">' +
+'<p>Hello ' + who + ',</p>' +
+'<p>' + 'Below is the current account statement for ' + name + ': ' + items.length + ' open invoice' + (items.length === 1 ? '' : 's') + ' totalling ' + escapeHtml(money(total)) + (oldest >= 30 ? ', the oldest ' + oldest + ' days past the invoice date' : '') + '.</p>' +
+'<table style="border-collapse:collapse;width:100%;margin:12px 0;">' +
+'<tr>' + th('Invoice') + th('Invoice date') + th('Age', true) + th('Balance due', true) + '</tr>' +
+rows +
+'<tr><td colspan="3" style="padding:8px 10px;text-align:right;font-weight:600;">Total due</td><td style="padding:8px 10px;text-align:right;font-weight:700;">' + escapeHtml(money(total)) + '</td></tr>' +
+'</table>' +
+'<p>If any of these have already been paid, please reply with the payment details and we will reconcile them. Otherwise, please let us know when we can expect payment.</p>' +
+'<p style="margin-top:18px;margin-bottom:0;">Thank you,</p>' +
+(sig ? sig.html : '<p style="margin-top:4px;">' + escapeHtml(settings.sender_name || 'Accounts Receivable') + '</p>') +
+'</div>';
 }
 
 // ---- Per-user automation settings ------------------------------------------
