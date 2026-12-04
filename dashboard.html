@@ -2111,7 +2111,7 @@
     <div class="drawer-head"><h3>Invite Team Member</h3><button class="close" onclick="closeInviteTeamMember()">Close &times;</button></div>
     <div class="drawer-sub" data-feat-text="New team members receive an email to set their password. Managers and employees can be limited to specific cities and businesses - they see only those invoices, accounts and reports. Admins see everything and manage the team, settings and billing.">New team members receive an email to set their password. Manager and employee accounts are scoped to a single office; admins see every office and can manage the team, integrations and settings.</div>
     <div class="form-row"><label>New User&#39;s Email *</label><input id="invite-email" type="email" placeholder="name@company.com" required></div>
-    <div class="form-row"><label>Full Name</label><input id="invite-name" type="text" placeholder="Jane Smith"></div>
+    <div class="form-row"><label>Full Name</label><input id="invite-name" type="text" placeholder="Jane Smith" oninput="inviteNameChanged()"></div>
     <div class="form-row"><label>Role</label><select id="invite-role" onchange="inviteRoleChanged()"><option value="employee">Employee</option><option value="manager">Manager</option><option value="admin">Admin</option></select></div>
     <div class="form-row" id="invite-dept-row" data-feat="claimsOps" style="display:none;"><label>Business access</label>
       <div id="invite-dept-list" class="dept-access-list"></div>
@@ -2120,6 +2120,10 @@
     <div class="form-row" id="invite-city-row" data-feat="claimsOps" style="display:none;"><label>City access</label>
       <div id="invite-city-list" class="dept-access-list"></div>
       <div class="hint" style="font-size:12px;color:var(--slate);margin-top:4px;">Leave "All cities" on, or tick each city this person works.</div>
+    </div>
+    <div class="form-row" id="invite-cust-row" data-feat="claimsOps" style="display:none;"><label>Customer access (optional)</label>
+      <input id="invite-customers" type="text" placeholder="e.g. billingsley, thousand oaks" oninput="inviteCustomersTyped()">
+      <div class="hint" style="font-size:12px;color:var(--slate);margin-top:4px;">Limit this person to specific customers: type names or email domains, comma-separated. They will only see, edit and follow up on invoices whose customer, parent account or contact email matches. Leave empty for every customer in their IES files.</div>
     </div>
     <div class="form-row" id="invite-office-row"><label>City / office</label><select id="invite-office"><option value="arizona">Arizona</option><option value="dallas">Dallas</option><option value="houston">Houston</option><option value="hillcountry">Hill Country</option></select></div>
     <div class="form-row" id="invite-send-row" style="display:none;"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:500;"><input type="checkbox" id="invite-send-now" checked onchange="inviteSendChanged()" style="width:auto;margin:0;"> Send the invite email now</label><div style="font-size:11.5px;color:var(--slate);margin-top:4px;">Uncheck to add them now and send the invite later with the <b>Send invite</b> button on the Team list.</div></div>
@@ -2132,6 +2136,7 @@
     <div class="drawer-sub" id="access-sub">Choose the city and businesses this teammate can see. Everything on their dashboard - invoices, accounts, reports, cadence - follows this.</div>
     <div class="form-row" id="access-dept-row"><label>Business access</label><div id="access-dept-list" class="dept-access-list"></div></div>
     <div class="form-row" id="access-city-row"><label>City access</label><div id="access-city-list" class="dept-access-list"></div></div>
+    <div class="form-row" id="access-cust-row" style="display:none;"><label>Customer access (optional)</label><input id="access-customers" type="text" placeholder="e.g. billingsley, thousand oaks"><div class="hint" style="font-size:12px;color:var(--slate);margin-top:4px;">Names or email domains, comma-separated. Empty = every customer in their IES files.</div></div>
     <button class="btn-primary" onclick="submitEditAccess()">Save access</button>
   </div>
 </div>
@@ -3132,6 +3137,7 @@ function inviteRoleChanged() {
   const crow = document.getElementById('invite-city-row');
   if (crow) crow.style.display = (claimsOps() && role !== 'admin') ? '' : 'none';
   const clab = crow ? crow.querySelector('label') : null; if (clab) clab.textContent = claimsOps() ? 'IES file access' : 'City access';
+  (function(){ const r = document.getElementById('invite-cust-row'); if (r) r.style.display = claimsOps() ? '' : 'none'; const i = document.getElementById('invite-customers'); if (i) i.value = ''; })();
   const chint = crow ? crow.querySelector('.hint') : null; if (chint) chint.textContent = claimsOps() ? 'Leave "All IES files" on for someone who works every file, or tick only the IES files this person works. Everything on their dashboard - invoices, accounts, credits, charts, reports, exports and their cadence - is limited to those files.' : 'Leave "All cities" on, or tick each city this person works.';
 }
 // The company's businesses as a checkbox list. "All businesses" on means no
@@ -3183,7 +3189,20 @@ function accessLabelHTML(m){
   const cities = cityKeys ? cityKeys.map(function(k){ return '<span class="access-pill">' + hEsc(accessCityLabel(k)) + '</span>'; }).join('') : '<span class="access-pill">All ' + accessCityWord(true) + '</span>';
   // Revolve pack: access is by IES file only, so a business limit is only shown when one was set.
   const depts = (m.departments && m.departments.length) ? m.departments.map(function(k){ return '<span class="access-pill">' + hEsc(all[k] || k) + '</span>'; }).join('') : (claimsOps() ? '' : '<span class="access-pill">All businesses</span>');
-  return cities + depts;
+  const cust = m.customerScope ? '<span class="access-pill" title="Only customers whose name, parent account or contact email matches">Customers: ' + hEsc(m.customerScope) + '</span>' : '';
+  return cities + depts + cust;
+}
+// Customer-access presets by first name, per company. Revolve: Angela
+// oversees only the Billingsley properties (Thousand Oaks etc.), so typing
+// her name fills the customer filter in; it can still be edited.
+const CUSTOMER_ACCESS_PRESETS = { angela: 'billingsley, thousand oaks, 1000 oaks' };
+function inviteCustomersTyped(){ const i = document.getElementById('invite-customers'); if (i) i.dataset.touched = i.value ? '1' : ''; }
+function inviteNameChanged(){
+  if (!claimsOps()) return;
+  const n = String((document.getElementById('invite-name') || {}).value || '').trim().toLowerCase();
+  const i = document.getElementById('invite-customers'); if (!i || i.dataset.touched) return;
+  const first = n.split(/\s+/)[0];
+  i.value = CUSTOMER_ACCESS_PRESETS[first] || '';
 }
 async function submitInviteTeamMember() {
   const emailEl = document.getElementById('invite-email');
@@ -3220,7 +3239,7 @@ async function submitInviteTeamMember() {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: email, fullName: fullName, role: role, office: office, offices: claimsOps() ? cities : undefined, departments: departments, sendInvite: sendInvite })
+      body: JSON.stringify({ email: email, fullName: fullName, role: role, office: office, offices: claimsOps() ? cities : undefined, departments: departments, customerScope: claimsOps() ? ((document.getElementById('invite-customers') || {}).value || '') : undefined, sendInvite: sendInvite })
     });
     const data = await res.json();
     if (!data.ok) {
@@ -3247,6 +3266,7 @@ async function openEditAccess(id){
   // Revolve pack: access is by IES file only; the business list stays hidden (an existing business limit is still kept and saved as is).
   const drow = document.getElementById('access-dept-row'); if (drow) drow.style.display = claimsOps() ? 'none' : '';
   const crow = document.getElementById('access-city-row'); const clab = crow ? crow.querySelector('label') : null; if (clab) clab.textContent = claimsOps() ? 'IES file access' : 'City access';
+  (function(){ const r = document.getElementById('access-cust-row'); if (r) r.style.display = claimsOps() ? '' : 'none'; const i = document.getElementById('access-customers'); if (i) i.value = (m && m.customerScope) || ''; })();
   const cl = document.getElementById('access-city-list'); if (cl) cl.innerHTML = cityAccessListHTML(m.offices || (m.office ? [m.office] : null));
   const ov = document.getElementById('overlay-access'); if (ov) ov.classList.add('open');
 }
@@ -3256,7 +3276,7 @@ async function submitEditAccess(){
   const departments = deptAccessRead(document.getElementById('access-dept-list'));
   const cities = deptAccessRead(document.getElementById('access-city-list'));
   try {
-    const res = await fetch('/api/team/update', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: __accessEditingId, office: cities ? cities[0] : '', offices: cities, departments: departments }) });
+    const res = await fetch('/api/team/update', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: __accessEditingId, office: cities ? cities[0] : '', offices: cities, departments: departments, customerScope: claimsOps() ? ((document.getElementById('access-customers') || {}).value || '') : undefined }) });
     const data = await res.json().catch(function(){ return null; });
     if (!res.ok || !data || !data.ok) { showToast((data && data.error) || 'Could not save access.'); return; }
     closeEditAccess(); renderTeam(); showToast('Access updated.');
@@ -3593,6 +3613,13 @@ async function loadRealAccountsNow(){
           qboParent: a.qboParent || null,
           // IES / QuickBooks id (qbo-<file>-<Id>) so the drawer can offer the IES invoice PDF.
           externalId: a.externalId || null,
+          poNumber: a.poNumber || null,
+          unitNumber: a.unitNumber || null,
+          workDescription: a.workDescription || null,
+          portalUploadedAt: a.portalUploadedAt || null,
+          portalUploadedBy: a.portalUploadedBy || null,
+          cadenceProfile: a.cadenceProfile || null,
+          statementEmail: a.statementEmail || null,
           meta: a.meta || CATEGORY_LABELS[catKey],
           contact: a.contact || contactLabel,
           payer: payerKey,
@@ -5474,14 +5501,14 @@ function todoRowHTML(item, num, priority){
   // from, with the free-text columns editable in place.
   function trackerCols(){
     const on = claimsOps();
-    return ['Account', 'Invoice #', 'Invoice Date', 'Age'].concat(bizHidden() ? [] : ['Business']).concat([bizHidden() ? 'IES file' : 'City', 'Amount', 'Point of Contact', 'Last Contact', 'Responded?']).concat(on ? ['Claim Status'] : []).concat(['Response Summary', 'Notes', 'Note Time', 'Last Follow-Up', 'Projected Collection', 'Payment Type', on ? 'Sent to Legal (DNC)' : 'Sent to Collections']);
+    return ['Account', 'Invoice #', 'Invoice Date', 'Age'].concat(bizHidden() ? [] : ['Business']).concat([bizHidden() ? 'IES file' : 'City', 'Amount', 'Point of Contact', 'Last Contact', 'Responded?']).concat(on ? ['Claim Status'] : []).concat(['Response Summary', 'Notes', 'Note Time', 'Last Follow-Up']).concat(on ? ['Cadence', 'Vendor Portal'] : []).concat(['Projected Collection', 'Payment Type', on ? 'Sent to Legal (DNC)' : 'Sent to Collections']);
   }
   // A follow-up timestamp is shown on the calendar day it happened here (a
   // send at 10 pm Central is today, not tomorrow's UTC date).
   function followUpDay(ts){ const d = new Date(ts); return isNaN(d.getTime()) ? String(ts).slice(0, 10) : localDay(d); }
   function lastFollowUpHTML(inv){
     if (!inv.lastFollowUpAt) return '<span style="color:var(--slate-soft);">\u2014</span>';
-    const kind = { followup: 'Follow-up', demand: 'Demand letter', demand_letter: 'Demand letter', noil: 'NOIL', first_contact: 'First contact', statement: 'Account Statement' }[inv.lastFollowUpKind] || (inv.lastFollowUpKind ? hEsc(inv.lastFollowUpKind) : 'Follow-up');
+    const kind = (inv.lastFollowUpKind === 'statement' && sentFromAccounts(inv)) ? 'Outreach via Accounts · account statement' : ({ followup: 'Follow-up', demand: 'Demand letter', demand_letter: 'Demand letter', noil: 'NOIL', first_contact: 'First contact · invoice sent', statement: 'Account Statement' }[inv.lastFollowUpKind] || (inv.lastFollowUpKind ? hEsc(inv.lastFollowUpKind) : 'Follow-up'));
     return '<div style="white-space:nowrap;">' + fmtDate(followUpDay(inv.lastFollowUpAt)) + fromAccountsBadge(inv) + '</div><div style="font-size:11px;color:var(--slate);">' + kind + (inv.lastFollowUpBy ? ' · by ' + hEsc(fromAccountsName(inv.lastFollowUpBy)) : '') + '</div>';
   }
   // One-line tracker summary on queue/escalation cards for operating-company
@@ -5500,7 +5527,7 @@ function todoRowHTML(item, num, priority){
     return `
       <tr${isDoNotContact(inv) ? ' class="dnc-row" title="' + dncLabel() + '"' : ''}>
         <td>${acctLink(inv.id, inv.name)}${escalationCellHTML(inv)}</td>
-        <td style="font-family:var(--font-mono);">${hEsc(inv.invoiceNumber || '\u2014')}</td>
+        <td style="font-family:var(--font-mono);">${hEsc(inv.invoiceNumber || '\u2014')}${(inv.poNumber || inv.unitNumber) ? '<div style="font-family:var(--font-sans);font-size:11px;color:var(--slate-soft);white-space:nowrap;">' + [inv.poNumber ? 'PO ' + hEsc(inv.poNumber) : '', inv.unitNumber ? 'Unit ' + hEsc(inv.unitNumber) : ''].filter(Boolean).join(' · ') + '</div>' : ''}</td>
         <td>${fmtDate(inv.invoiceDate)}</td>
         <td><span class="age-pill ${agingBucketClass(age)}">${age} day${age===1?'':'s'}</span></td>
         ${bizHidden() ? '' : '<td><span class="badge dept">' + hEsc(DEPARTMENT_LABELS[inv.department] || inv.department || '\u2014') + '</span></td>'}
@@ -5514,6 +5541,7 @@ function todoRowHTML(item, num, priority){
         <td class="tracker-text"><textarea rows="2" placeholder="Notes\u2026" onchange="setTrackerText(${inv.id}, 'note', this.value)">${hEsc(inv.note || '')}</textarea></td>
         <td class="note-time" id="note-stamp-${inv.id}">${noteStampHTML(inv, 'cell')}</td>
         <td>${lastFollowUpHTML(inv)}</td>
+        ${claimsOps() ? '<td>' + cadenceProfileSelect(inv, 'invoice') + '</td><td style="text-align:center;">' + portalCheckbox(inv) + '</td>' : ''}
         <td><input type="date" value="${hEsc(inv.projectedPaymentDate || '')}" onchange="setProjectedDate(${inv.id}, this.value)"/>${paymentDateOutsideWindow(inv.projectedPaymentDate) ? ' <span class="pd-flag" title="Outside the 3-week window (This Week through Following Week)">*</span>' : ''}</td>
         <td>
           <select onchange="setPaymentType(${inv.id}, this.value)">
@@ -6909,6 +6937,57 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
   // "Sent from Accounts tab" indicator: the server stamps last_follow_up_kind
   // = 'statement' and " (Accounts tab)" on the sender; demo sends set the same.
   function sentFromAccounts(inv){ return !!(inv && (inv.lastFollowUpKind === 'statement' || /\(Accounts tab\)/.test(String(inv.lastFollowUpBy || '')))); }
+  // Unapplied payments / credit memos QuickBooks holds for this invoice's
+  // customer (and its parent). Mentioned in drafts, never on the PDFs.
+  function customerCreditTotal(inv){
+    const keys = {}; [inv && (inv.customerName || inv.name), inv && inv.qboParent].forEach(function(n){ const k = acctKey(n); if (k) keys[k] = 1; });
+    let t = 0;
+    (state.unapplied || []).forEach(function(u){ const k1 = acctKey(u.customerName), k2 = acctKey(u.parentName); if ((k1 && keys[k1]) || (k2 && keys[k2])) { const v = Number(u.amount || 0); if (v > 0) t += v; } });
+    return Math.round(t * 100) / 100;
+  }
+  function creditPromptLine(inv, openTotal){
+    const c = customerCreditTotal(inv);
+    if (!(c > 0.005)) return '';
+    const money = function(n){ return '$' + Number(n || 0).toLocaleString(undefined,{minimumFractionDigits:2, maximumFractionDigits:2}); };
+    return `\n- Unapplied payment / credit on this customer's account in our books: ${money(c)}. Mention it in one sentence: once it is applied the remaining balance would be ${money(Math.max(0, Number(openTotal || 0) - c))}, and ask them to reply if they want it applied to a specific invoice. (This note is for the email only; it is not on the PDF.)`;
+  }
+  const CADENCE_PROFILE_LABELS = { '': 'Team cadence (weekly)', standard: 'Standard (weekly)', firm: 'Firm (every 3 days)', gentle: 'Gentle (every 2 weeks)', monthly: 'Monthly', paused: 'Paused' };
+  function cadenceProfileSelect(inv, scope){
+    const cur = String(inv.cadenceProfile || '');
+    const opts = Object.keys(CADENCE_PROFILE_LABELS).map(function(k){ return '<option value="' + k + '"' + (k === cur ? ' selected' : '') + '>' + CADENCE_PROFILE_LABELS[k] + '</option>'; }).join('');
+    return '<select class="cad-select" title="How often automated outreach repeats for this ' + (scope === 'account' ? 'account' : 'invoice') + '" onclick="event.stopPropagation()" onchange="event.stopPropagation();setCadenceProfile(' + JSON.stringify(inv.id) + ', this.value, ' + JSON.stringify(scope || 'invoice') + ')" style="font-size:11px;padding:2px 4px;border:1px solid var(--line);border-radius:6px;background:#fff;max-width:150px;">' + opts + '</select>';
+  }
+  // One invoice, or every invoice on the account (same customer / parent).
+  async function setCadenceProfile(id, value, scope){
+    const inv = findInv(id); if(!inv) return;
+    const targets = scope === 'account' ? state.invoices.filter(function(i){ return acctKey(i.qboParent || i.customerName || i.name) === acctKey(inv.qboParent || inv.customerName || inv.name); }) : [inv];
+    for (const t of targets) { t.cadenceProfile = value || null; await persistInvoice(t, ['cadenceProfile']); }
+    showToast((CADENCE_PROFILE_LABELS[value] || 'Team cadence') + ' set on ' + (targets.length === 1 ? 'this invoice' : targets.length + ' invoices on this account') + '.');
+  }
+  // The account's statement email: where every statement outreach after the
+  // first invoice email goes (usually the property manager or client contact).
+  async function setStatementEmail(id, value){
+    const inv = findInv(id); if(!inv) return;
+    const v = String(value || '').trim();
+    if (v && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) { showToast('Enter a valid email address for the statement contact.'); return; }
+    const targets = state.invoices.filter(function(i){ return acctKey(i.qboParent || i.customerName || i.name) === acctKey(inv.qboParent || inv.customerName || inv.name); });
+    for (const t of targets) { t.statementEmail = v || null; await persistInvoice(t, ['statementEmail']); }
+    showToast(v ? 'Statements for this account will go to ' + v + '.' : 'Statement email cleared; statements go to the invoice contact.');
+  }
+  // Manual "uploaded to the vendor portal" mark (Vendor Cafe, Nexus, etc.).
+  // Portals have no feed clAIms can read, so this is the team's own record.
+  async function setPortalUploaded(id, on){
+    const inv = findInv(id); if(!inv) return;
+    inv.portalUploadedAt = on ? new Date().toISOString() : null;
+    inv.portalUploadedBy = on ? ((state.currentUser && (state.currentUser.fullName || state.currentUser.email)) || 'you') : null;
+    inv.portalUploaded = !!on;
+    await persistInvoice(inv, ['portalUploaded']);
+    addActivity(inv, on ? 'Marked as uploaded to the vendor portal.' : 'Vendor portal upload mark removed.', 'manual', 'update');
+    if (typeof renderDetailIfOpen === 'function') renderDetailIfOpen(id);
+  }
+  function portalCheckbox(inv){
+    return '<label class="portal-chk" title="' + (inv.portalUploadedAt ? 'Uploaded to the vendor portal ' + fmtDate(inv.portalUploadedAt) + (inv.portalUploadedBy ? ' by ' + hEsc(inv.portalUploadedBy) : '') : 'Tick when this invoice has been uploaded to the customer\'s vendor portal (Vendor Cafe, Nexus, etc.)') + '" onclick="event.stopPropagation()" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;white-space:nowrap;"><input type="checkbox"' + (inv.portalUploadedAt ? ' checked' : '') + ' onchange="setPortalUploaded(' + JSON.stringify(inv.id) + ', this.checked)"><span style="font-size:11px;color:var(--slate);">' + (inv.portalUploadedAt ? 'Portal' : 'Portal') + '</span></label>';
+  }
   function fromAccountsBadge(inv){ return sentFromAccounts(inv) ? '<span class="from-accounts" title="Sent from the Accounts tab">Accounts tab</span>' : ''; }
   function fromAccountsName(by){ return String(by || '').replace(/\s*\(Accounts tab\)\s*$/, ''); }
   function acctKey(name){ return String(name || '').trim().toLowerCase().replace(/\s+/g, ' '); }
@@ -7253,6 +7332,28 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
       (gu ? '<div class="acct-kpi unapplied"><div class="l">' + unappliedHeadLabel(gu) + '</div><div class="v">$' + gu.total.toLocaleString(undefined,{minimumFractionDigits:2}) + '</div><div class="s">' + hEsc(gu.label) + ' · netted above</div></div>' : '') +
       (claimsOps() ? (function(){ const p = lastPaymentOfGroup(g); return '<div class="acct-kpi"><div class="l">Last payment</div><div class="v" style="font-size:15px;">' + (p ? '$' + Number(p.amount).toLocaleString(undefined,{minimumFractionDigits:2}) : '—') + '</div><div class="s">' + (p ? fmtDate(p.paidDate) + (p.paymentMethod ? ' · ' + hEsc(paymentMethodLabel(p.paymentMethod)) : '') + (p.invoiceNumber ? ' · ' + hEsc(p.invoiceNumber) : '') : 'no payments yet') + '</div></div>'; })() : '');
     (function(){ const box = document.getElementById('acct-panel-unapplied'); if (box) box.innerHTML = claimsOps() ? unappliedListHTMLOf(g.credits || []) : ''; })();
+    // Account-wide outreach settings: the statement email (where every
+    // statement after the first invoice email goes) and the cadence profile
+    // for all of this account's invoices.
+    (function(){
+      let box = document.getElementById('acct-panel-outreach');
+      const anchor = document.getElementById('acct-panel-unapplied');
+      if (!box && anchor && anchor.parentNode) { box = document.createElement('div'); box.id = 'acct-panel-outreach'; anchor.parentNode.insertBefore(box, anchor); }
+      if (!box) return;
+      if (!claimsOps() || !g.invoices.length) { box.innerHTML = ''; return; }
+      const first = g.invoices[0];
+      const se = g.invoices.map(function(i){ return i.statementEmail; }).find(Boolean) || '';
+      const profiles = {}; g.invoices.forEach(function(i){ profiles[String(i.cadenceProfile || '')] = 1; });
+      const pk = Object.keys(profiles); const mixed = pk.length > 1;
+      box.innerHTML = '<div style="display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start;margin:10px 0 4px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#FBFAF7;">' +
+        '<div style="flex:1;min-width:240px;"><div class="l" style="font-size:10px;letter-spacing:1px;text-transform:uppercase;color:var(--slate-soft);margin-bottom:4px;">Statement email</div>' +
+        '<input type="email" value="' + hEsc(se) + '" placeholder="Property manager / client email" onchange="setStatementEmail(' + JSON.stringify(first.id) + ', this.value)" style="width:100%;font-size:12px;padding:5px 7px;border:1px solid var(--line);border-radius:6px;">' +
+        '<div style="font-size:11px;color:var(--slate-soft);margin-top:4px;">First outreach is each invoice on its own (IES PDF attached) to the invoice contact; every follow-up is the account statement to this address.' + (se ? '' : ' Empty: statements go to the invoice contact.') + '</div></div>' +
+        '<div style="min-width:200px;"><div class="l" style="font-size:10px;letter-spacing:1px;text-transform:uppercase;color:var(--slate-soft);margin-bottom:4px;">Cadence · whole account</div>' +
+        cadenceProfileSelect(Object.assign({}, first, { cadenceProfile: mixed ? '' : pk[0] }), 'account') +
+        '<div style="font-size:11px;color:var(--slate-soft);margin-top:4px;">' + (mixed ? 'Invoices on this account use different cadences; picking one here applies it to all ' + g.invoices.length + '.' : 'Applies to all ' + g.invoices.length + ' invoice' + (g.invoices.length === 1 ? '' : 's') + ' on this account.') + '</div></div>' +
+        '</div>';
+    })();
     (function(){
       const box = document.getElementById('acct-panel-sensitive'); if (!box) return;
       if (!claimsOps()) { box.innerHTML = ''; return; }
@@ -7390,13 +7491,13 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     doc.text(rows.length + ' invoice' + (rows.length === 1 ? '' : 's') + '  |  Balance due ' + money(bal) + (ages.length ? '  |  Average age ' + avgAge + ' days' : ''), 40, who ? 124 : 110);
     doc.autoTable({
       startY: who ? 140 : 126,
-      head: [['Invoice #', 'Invoice date', 'Age', bizHidden() ? 'IES file' : 'Business', 'Description', 'Amount', 'Paid', 'Balance']],
-      body: rows.map(function(i){ return [i.invoiceNumber || ('#' + i.id), i.invoiceDate ? fmtDate(i.invoiceDate) : '', agingDays(i) + 'd', bizHidden() ? (fileLabel(i.officeLocation) || '') : deptLabel(i), String(i.meta || i.scopeOfWork || '').replace(/&middot;/g, '-').replace(/&amp;/g, '&').replace(/<[^>]*>/g, '').slice(0, 60), money(i.amount), money(i.amountPaid || 0), money(invBalance(i))]; }),
-      foot: [['', '', '', '', 'Total', money(total), money(paid), money(bal)]],
+      head: [['Invoice #', 'PO #', 'Invoice date', 'Age', bizHidden() ? 'IES file' : 'Business', 'Description', 'Amount', 'Paid', 'Balance']],
+      body: rows.map(function(i){ return [(i.invoiceNumber || ('#' + i.id)) + (i.unitNumber ? '\nUnit ' + i.unitNumber : ''), i.poNumber || '', i.invoiceDate ? fmtDate(i.invoiceDate) : '', agingDays(i) + 'd', bizHidden() ? (fileLabel(i.officeLocation) || '') : deptLabel(i), String(i.workDescription ? i.workDescription.replace(/\n/g, '; ') : (i.meta || i.scopeOfWork || '')).replace(/&middot;/g, '-').replace(/&amp;/g, '&').replace(/<[^>]*>/g, '').slice(0, 90), money(i.amount), money(i.amountPaid || 0), money(invBalance(i))]; }),
+      foot: [['', '', '', '', '', 'Total', money(total), money(paid), money(bal)]],
       styles: { font: 'helvetica', fontSize: 8.5, cellPadding: 4 },
       headStyles: { fillColor: [23, 23, 23], textColor: 255 },
       footStyles: { fillColor: [243, 233, 216], textColor: 20, fontStyle: 'bold' },
-      columnStyles: { 5: { halign: 'right' }, 6: { halign: 'right' }, 7: { halign: 'right' } },
+      columnStyles: { 6: { halign: 'right' }, 7: { halign: 'right' }, 8: { halign: 'right' } },
       margin: { left: 40, right: 40 }
     });
     const y = (doc.lastAutoTable ? doc.lastAutoTable.finalY : 400) + 22;
@@ -7446,7 +7547,7 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
   function buildStatementPrompt(g, invoices){
     const sm = statementSummary(invoices);
     const money = function(n){ return '$' + Number(n || 0).toLocaleString(undefined,{minimumFractionDigits:2}); };
-    const list = sm.rows.map(function(i){ return '- ' + (i.invoiceNumber || ('Invoice #' + i.id)) + ' | dated ' + (i.invoiceDate ? fmtDate(i.invoiceDate) : 'date not on file') + ' | ' + agingDays(i) + ' days old | ' + deptLabel(i) + ' | amount ' + money(i.amount) + (Number(i.amountPaid || 0) > 0 ? ' | balance ' + money(invBalance(i)) : ''); }).join('\n');
+    const list = sm.rows.map(function(i){ return '- ' + (i.invoiceNumber || ('Invoice #' + i.id)) + (i.poNumber ? ' | PO ' + i.poNumber : '') + (i.unitNumber ? ' | Unit ' + i.unitNumber : '') + ' | dated ' + (i.invoiceDate ? fmtDate(i.invoiceDate) : 'date not on file') + ' | ' + agingDays(i) + ' days old | ' + deptLabel(i) + ' | amount ' + money(i.amount) + (Number(i.amountPaid || 0) > 0 ? ' | balance ' + money(invBalance(i)) : ''); }).join('\n');
     const personName = contactPersonName({ contact: g.contact });
     return `You are drafting a professional accounts-receivable email from a service company's collections coordinator to a customer, covering several open invoices at once. An Account Statement PDF listing the same invoices is attached to the email.
 
@@ -7456,7 +7557,7 @@ Account details:
 - Total balance due across them: ${money(sm.total)}
 - Average age of the open invoices: ${sm.avgAge} days (oldest ${sm.oldest} days)
 - Contact: ${g.contact || 'none on file'}
-- Businesses that issued the invoices: ${Object.keys(g.biz).filter(Boolean).sort().join(', ') || 'not listed'}
+- ${bizHidden() ? 'IES files' : 'Businesses'} that issued the invoices: ${Object.keys(g.biz).filter(Boolean).sort().join(', ') || 'not listed'}${creditPromptLine(sm.rows[0] || invoices[0] || {}, sm.total)}
 
 Invoices (one per line):
 ${list}
@@ -8449,6 +8550,14 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
       (function(){ const u = claimsOps() ? unappliedSummary(a.customerName || (inv && inv.name)) : null; return u ? tile(unappliedHeadLabel(u) + ' in QuickBooks', hMoney(u.total) + '<div class="unapplied-sub">' + hEsc([u.pays ? 'Payments ' + hMoney(u.payTotal) : '', u.cms ? 'Credit memos ' + hMoney(u.cmTotal) : ''].filter(Boolean).join(' \u00b7 ')) + '</div>', 'unapplied') : ''; })() +
       tile('Status', hEsc(STATUS_LABELS[a.status] || a.status || '—')) +
       tile('Invoice date', hDate(a.invoicedAt) + (a.invoicedAt ? (' <span style="font-weight:400;color:var(--slate-soft);">(' + hDaysSince(a.invoicedAt) + 'd)</span>') : '')) +
+      // From the IES invoice: PO number, unit and what the invoice bills.
+      // Revolve's payers match invoices on these, so they sit with the money.
+      ((claimsOps() || a.poNumber) ? tile('PO #', a.poNumber ? hEsc(a.poNumber) : 'Not on the IES invoice', a.poNumber ? '' : 'muted') : '') +
+      ((claimsOps() || a.unitNumber) ? tile('Unit #', a.unitNumber ? hEsc(a.unitNumber) : 'Not on the IES invoice', a.unitNumber ? '' : 'muted') : '') +
+      ((claimsOps() || a.workDescription) ? tile('Work completed', a.workDescription ? ('<div style="font-weight:400;font-size:12px;white-space:pre-line;">' + hEsc(a.workDescription) + '</div>') : 'No line items on the IES invoice', a.workDescription ? '' : 'muted') : '') +
+      tile('Vendor portal', '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:400;font-size:12px;"><input type="checkbox"' + (a.portalUploadedAt ? ' checked' : '') + ' onchange="setPortalUploaded(' + JSON.stringify(inv.id) + ', this.checked)"> ' + (a.portalUploadedAt ? ('Uploaded ' + hDate(a.portalUploadedAt) + (a.portalUploadedBy ? ' by ' + hEsc(a.portalUploadedBy) : '')) : 'Not uploaded (Vendor Cafe, Nexus, etc.)') + '</label>', a.portalUploadedAt ? '' : 'muted') +
+      (claimsOps() ? tile('Cadence', cadenceProfileSelect(Object.assign({}, inv, { cadenceProfile: a.cadenceProfile || inv.cadenceProfile || '' }), 'invoice') + '<div style="font-weight:400;font-size:11px;color:var(--slate-soft);margin-top:4px;">This invoice only · set for the whole account on the Accounts tab</div>') : '') +
+      (claimsOps() ? tile('Statement email', '<input type="email" value="' + hEsc(a.statementEmail || inv.statementEmail || '') + '" placeholder="Property manager / client email" onchange="setStatementEmail(' + JSON.stringify(inv.id) + ', this.value)" style="width:100%;font-size:12px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;"><div style="font-weight:400;font-size:11px;color:var(--slate-soft);margin-top:4px;">Where account statements go after the first invoice email · whole account</div>', (a.statementEmail || inv.statementEmail) ? '' : 'muted') : '') +
       tile('Last contact', a.lastContact ? (hDate(a.lastContact) + ' <span style="font-weight:400;color:var(--slate-soft);">(' + hDaysSince(a.lastContact) + 'd)</span>' + fromAccountsBadge(a)) : 'None yet', a.lastContact ? '' : 'muted', 'lastContact') +
       tile('Follow-ups sent', String(a.followUpCount || 0), '', 'followups') +
       (claimsOps() ? tile('Last payment', lastPaymentHTML(lastPaymentOf(inv), { none: 'No payments yet' }), lastPaymentOf(inv) ? '' : 'muted') : '') +
@@ -9503,8 +9612,12 @@ Details:
 - Days since first contact: ${inv.days}
 - Invoice age: ${invoiceAgeDays(inv)} days (invoice dated ${fmtDate(inv.invoiceDate)})
 - First contact date: ${firstContactDateStr(inv)}
-- Claim number: ${inv.claimNumber || 'none on file'}
-- Work performed (per estimate on file): ${inv.scopeOfWork}
+- Claim number: ${inv.claimNumber && inv.claimNumber !== inv.poNumber ? inv.claimNumber : 'none on file'}
+- PO number: ${inv.poNumber || 'none on file'}
+- Unit / apartment number: ${inv.unitNumber || 'none on file'}
+- Account: ${inv.qboParent && acctKey(inv.qboParent) !== acctKey(inv.name) ? inv.name + ' (under ' + inv.qboParent + ')' : inv.name}
+- Work completed (invoice line items): ${inv.workDescription ? inv.workDescription.replace(/\n/g, '; ') : inv.scopeOfWork}
+- Always state the account name, and the PO number and unit number when they are on file, so the payer can match the invoice in their system.${creditPromptLine(inv, balance)}
 - Payer type: ${PAYER_LABELS[inv.payer]}
 - Recipient: ${recipientDisplayName(inv, recipient)}
 - Prior follow-ups sent: ${inv.followups}
