@@ -126,6 +126,33 @@ function userOffices(user) {
   return user.office ? [String(user.office)] : null;
 }
 function pgInList(keys) { return 'in.(' + keys.map(function (k) { return '"' + String(k).replace(/["\\]/g, '') + '"'; }).join(',') + ')'; }
+// Customer-level access: a teammate limited to the customers whose name,
+// parent or contact-email domain matches one of their patterns (Angela on
+// "billingsley" / "thousand oaks" sees only the Billingsley properties).
+// Patterns are plain words, matched case-insensitively as substrings.
+function userCustomerPatterns(user) {
+if (!user || user.role === 'admin') return null;
+const raw = user.customer_scope;
+if (!raw) return null;
+const list = String(raw).split(/[,;\n]+/).map(function (x) { return x.trim().toLowerCase().replace(/[(),*%"\\]/g, ''); }).filter(function (x) { return x.length >= 2; });
+return list.length ? list.slice(0, 20) : null;
+}
+function customerScopeQuery(user) {
+const pats = userCustomerPatterns(user);
+if (!pats) return '';
+const parts = [];
+pats.forEach(function (p) {
+const enc = encodeURIComponent('*' + p + '*');
+parts.push('customer_name.ilike.' + enc, 'qbo_parent.ilike.' + enc, 'contact_email.ilike.' + enc);
+});
+return '&or=(' + parts.join(',') + ')';
+}
+function customerInScope(user, acct) {
+const pats = userCustomerPatterns(user);
+if (!pats) return true;
+const hay = [acct.customer_name, acct.qbo_parent, acct.contact_email].map(function (v) { return String(v || '').toLowerCase(); }).join(' | ');
+return pats.some(function (p) { return hay.indexOf(p) !== -1; });
+}
 // Do two teammates share a city (or does either cover every city)?
 function officesOverlap(a, b) {
   const x = userOffices(a), y = userOffices(b);
@@ -150,6 +177,7 @@ function accountScopeQuery(user) {
   if (offices) q += '&office=' + (offices.length === 1 ? 'eq.' + encodeURIComponent(offices[0]) : pgInList(offices));
   const depts = userDepartments(user);
   if (depts) q += '&department=' + pgInList(depts);
+  q += customerScopeQuery(user);
   return q;
 }
 // Same rule applied to one account row already in hand.
@@ -159,6 +187,7 @@ function accountInScope(user, acct) {
   if (offices && offices.indexOf(String(acct.office || '')) === -1) return false;
   const depts = userDepartments(user);
   if (depts && depts.indexOf(String(acct.department || '')) === -1) return false;
+  if (!customerInScope(user, acct)) return false;
   return true;
 }
 // Companies whose admins connect their own accounting system from the
@@ -3178,7 +3207,7 @@ const token = cookies[SESSION_COOKIE];
 if (!token) return null;
 const row = await pgSelectOne(env, 'sessions',
 'token=' + pgEq(token) +
-'&select=expires_at,users(id,email,full_name,created_at,role,tenant_id,office,offices,departments,status,email_verified,tenants!users_tenant_id_fkey(slug,company_name,status,integration_status,selected_plan,recommended_plan,stripe_customer_id,offices,departments,integration_mode,settings))'
+'&select=expires_at,users(id,email,full_name,created_at,role,tenant_id,office,offices,departments,customer_scope,status,email_verified,tenants!users_tenant_id_fkey(slug,company_name,status,integration_status,selected_plan,recommended_plan,stripe_customer_id,offices,departments,integration_mode,settings))'
 );
 if (!row || !row.users) return null;
 if (new Date(row.expires_at) < new Date()) return null;
@@ -4389,6 +4418,9 @@ contact_email: raw.contactEmail ? String(raw.contactEmail).trim().slice(0,200) :
 
 claim_number: raw.claimNumber ? String(raw.claimNumber).slice(0,80) : null,
 invoice_number: raw.invoiceNumber ? String(raw.invoiceNumber).slice(0,60) : null,
+po_number: raw.poNumber ? String(raw.poNumber).slice(0,80) : null,
+unit_number: raw.unitNumber ? String(raw.unitNumber).slice(0,80) : null,
+work_description: raw.workDescription ? String(raw.workDescription).slice(0,2000) : null,
 amount: Number(raw.amount) || 0,
 invoiced_at: raw.invoicedAt ? String(raw.invoicedAt) : null,
 status: status,
@@ -4805,6 +4837,39 @@ const fields = (inv.CustomField || []).filter(function (f) { return f && f.Strin
 function pick(re) { const f = fields.find(function (x) { return re.test(String(x.Name || '')); }); return f ? String(f.StringValue).trim() : null; }
 return pick(/claim/i) || pick(/\bp\.?\s?o\b|purchase\s*order|work\s*order/i) || null;
 }
+// The invoice's PO number, unit / apartment number and the work it bills,
+// straight from the IES (QuickBooks) invoice: custom fields first, then the
+// line items. Revolve's payers want all three on every invoice touch.
+function qboCustomField(inv, re) {
+const f = (inv.CustomField || []).find(function (x) { return x && x.StringValue && String(x.StringValue).trim() && re.test(String(x.Name || '')); });
+return f ? String(f.StringValue).trim() : null;
+}
+function qboInvoiceLines(inv) {
+return (inv.Line || []).filter(function (l) { return l && l.DetailType === 'SalesItemLineDetail'; }).map(function (l) {
+const d = l.SalesItemLineDetail || {};
+return { item: (d.ItemRef && d.ItemRef.name) || '', description: String(l.Description || '').trim(), qty: d.Qty, rate: d.UnitPrice, amount: l.Amount };
+});
+}
+function qboPoNumber(inv) {
+return qboCustomField(inv, /\bp\.?\s?o\.?\b|purchase\s*order/i) || (inv.PONumber ? String(inv.PONumber).trim() : null) || null;
+}
+function qboUnitNumber(inv) {
+const cf = qboCustomField(inv, /\bunit\b|\bapt\b|apartment|\bsuite\b|\bbldg\b|building/i);
+if (cf) return cf.slice(0, 80);
+const hay = [inv.CustomerMemo && inv.CustomerMemo.value].concat(qboInvoiceLines(inv).map(function (l) { return l.description; })).filter(Boolean).join(' \n ');
+const m = hay.match(/\b(?:unit|apt\.?|apartment|suite|ste\.?)\s*#?\s*([A-Za-z0-9][A-Za-z0-9\-\/]{0,11})\b/i);
+return m ? m[1] : null;
+}
+function qboWorkDescription(inv) {
+const lines = qboInvoiceLines(inv).map(function (l) {
+const head = [l.item, l.description].filter(Boolean).filter(function (v, i, arr) { return arr.indexOf(v) === i; }).join(' - ');
+if (!head) return '';
+const qty = Number(l.qty); const amt = Number(l.amount);
+const tail = (isFinite(qty) && qty && qty !== 1 ? ' (x' + qty + ')' : '') + (isFinite(amt) && amt ? ' $' + amt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '');
+return head + tail;
+}).filter(Boolean);
+return lines.length ? lines.join('\n').slice(0, 2000) : null;
+}
 // The company's departments may be its operating companies (Revolve). Match the
 // invoice's QuickBooks Location (API: Department) or Class to one of them.
 // Which department a whole QuickBooks company belongs to, judged by its name.
@@ -4951,6 +5016,9 @@ contact: person,
 contactEmail: (inv.BillEmail && inv.BillEmail.Address) || (customer && customer.PrimaryEmailAddr && customer.PrimaryEmailAddr.Address) || null,
 contactPhone: (customer && customer.PrimaryPhone && customer.PrimaryPhone.FreeFormNumber) || null,
 claimNumber: qboClaimNumber(inv),
+poNumber: qboPoNumber(inv),
+unitNumber: qboUnitNumber(inv),
+workDescription: qboWorkDescription(inv),
 office: qboConnOfficeLabel(conn) || addr.City || null,
 department: qboConnDepartment(conn, departments) || qboDepartmentKey(inv, departments),
 meta: inv.DueDate ? ('Due ' + inv.DueDate) : null,
@@ -5478,7 +5546,7 @@ const allRows = await pgSelectAll(env, 'unapplied_credits', 'tenant_id=' + pgEq(
 const conns = await qboLoadConns(env, 'tenant_id=' + pgEq(user.tenant_id));
 const byConn = {}; for (const c of conns) byConn[String(c.id)] = c;
 // A teammate limited to certain IES files only gets the credits held in those files.
-const rows = user.role === 'admin' ? allRows : allRows.filter(function (r) { const c = byConn[String(r.integration_id)]; return c && connInScope(user, c); });
+const rows = user.role === 'admin' ? allRows : allRows.filter(function (r) { const c = byConn[String(r.integration_id)]; return c && connInScope(user, c) && customerInScope(user, { customer_name: r.customer_name, qbo_parent: r.parent_name, contact_email: '' }); });
 const departments = resolveDepartments(user.tenant_departments);
 return json({ ok: true, rows: rows.map(function (r) {
 const c = byConn[String(r.integration_id)];
@@ -5748,6 +5816,38 @@ if (chain && chainCount < 50) return redirectTo('/api/quickbooks/connect?chain=1
 return redirectTo('/dashboard?qbo=connected');
 }
 
+// One-time backfill of PO number / unit / work description onto invoices that
+// were synced before those fields existed. Open invoices only (paid ones are
+// not contacted), by IES file, in batches; call again until done:true.
+async function handleQuickBooksBackfillDetails(request, env) {
+const user = await getSessionUser(request, env);
+if (!user || user.role !== 'admin') return json({ ok: false }, 401);
+let body = {}; try { body = await request.json(); } catch (e) {}
+const limit = Math.min(2000, Math.max(50, parseInt(body.limit, 10) || 600));
+const conns = (await qboLoadConns(env, 'tenant_id=' + pgEq(user.tenant_id) + '&status=' + pgEq('connected')));
+const todo = await pgSelectAll(env, 'accounts', 'tenant_id=' + pgEq(user.tenant_id) + '&status=neq.paid&work_description=is.null&po_number=is.null&external_id=like.qbo*&select=id,external_id,integration_id&order=id.asc&limit=' + limit) || [];
+let updated = 0, missing = 0, calls = 0;
+const byConn = {};
+todo.forEach(function (a) { (byConn[String(a.integration_id)] = byConn[String(a.integration_id)] || []).push(a); });
+for (const conn of conns) {
+const rows = byConn[String(conn.id)] || [];
+if (!rows.length) continue;
+const prefix = qboExtPrefix(conn);
+const ids = rows.map(function (a) { return String(a.external_id || '').slice(prefix.length); }).filter(Boolean);
+let invoices = [];
+try { invoices = await qboFetchByIds(env, conn, 'Invoice', ids); calls += Math.ceil(ids.length / 30); } catch (e) { continue; }
+const byId = {}; invoices.forEach(function (inv) { byId[String(inv.Id)] = inv; });
+for (const a of rows) {
+const inv = byId[String(a.external_id).slice(prefix.length)];
+const patch = inv ? { po_number: qboPoNumber(inv), unit_number: qboUnitNumber(inv), work_description: qboWorkDescription(inv) } : null;
+if (!patch || (!patch.po_number && !patch.unit_number && !patch.work_description)) { missing++; await pgUpdate(env, 'accounts', 'id=' + pgEq(a.id), { work_description: inv ? '' : null }).catch(function () {}); continue; }
+await pgUpdate(env, 'accounts', 'id=' + pgEq(a.id), patch).catch(function () {});
+updated++;
+}
+}
+const left = await pgSelect(env, 'accounts', 'tenant_id=' + pgEq(user.tenant_id) + '&status=neq.paid&work_description=is.null&po_number=is.null&external_id=like.qbo*&select=id&limit=1') || [];
+return json({ ok: true, considered: todo.length, updated: updated, noDetails: missing, apiCalls: calls, done: left.length === 0 });
+}
 async function handleQuickBooksStatus(request, env, ctx) {
 const user = await getSessionUser(request, env);
 if (!user) return json({ ok: false }, 401);
@@ -6287,7 +6387,7 @@ payer: 'payer',
 demandLetterSentAt: 'demand_letter_sent_at',
 lastFollowUpAt: 'last_follow_up_at',
 lastFollowUpBy: 'last_follow_up_by',
-lastFollowUpKind: 'last_follow_up_kind'
+lastFollowUpKind: 'last_follow_up_kind', portalUploaded: 'portal_uploaded_at', cadenceProfile: 'cadence_profile', statementEmail: 'statement_email', poNumber: 'po_number', unitNumber: 'unit_number', workDescription: 'work_description'
 };
 
 // A day typed into a date box becomes noon UTC, so it reads as that same
@@ -6422,6 +6522,12 @@ if (column === 'payer') { const p = String(value || '').trim().toLowerCase(); pa
 if (column === 'cadence_sent') { patch[column] = (value && typeof value === 'object') ? value : {}; return; }
 if (column === 'lien_filed' || column === 'wa_sent' || column === 'cos_sent' || column === 'docs_complete' || column === 'escalated' || column === 'pa') { patch[column] = !!value; return; }
 if (column === 'claim_status') { if (!claimsOpsOn(user)) return; const v = String(value || '').trim().toLowerCase(); patch[column] = CLAIM_STATUSES.indexOf(v) === -1 ? null : v; return; }
+if (column === 'portal_uploaded_at') {
+patch[column] = value ? new Date().toISOString() : null;
+patch.portal_uploaded_by = value ? String(user.full_name || user.email || '').slice(0, 160) : null;
+return;
+}
+if (column === 'cadence_profile') { const v = String(value || '').trim().toLowerCase(); patch[column] = CADENCE_PROFILES[v] ? v : null; return; }
 if (column === 'do_not_contact') {
 patch[column] = !!value;
 patch.do_not_contact_at = value ? new Date().toISOString() : null;
@@ -6430,7 +6536,7 @@ return;
 }
 if (value === '' || value === null || value === undefined) { patch[column] = null; return; }
 if (typeof value === 'object') return;   // never write objects/arrays into text columns
-const LIMITS = { note: 4000, response_summary: 2000, responded: 40, payment_type: 40, currently_with: 40, notified_name: 160, contact: 120, contact_email: 200, contact_info: 1000, last_follow_up_by: 160, last_follow_up_kind: 40 };
+const LIMITS = { po_number: 80, unit_number: 80, work_description: 2000, statement_email: 200, note: 4000, response_summary: 2000, responded: 40, payment_type: 40, currently_with: 40, notified_name: 160, contact: 120, contact_email: 200, contact_info: 1000, last_follow_up_by: 160, last_follow_up_kind: 40 };
 if (column === 'notified_at') { const d = new Date(value); patch[column] = isNaN(d.getTime()) ? null : d.toISOString(); return; }
 patch[column] = String(value).trim().slice(0, LIMITS[column] || 500) || null;
 });
@@ -6630,12 +6736,19 @@ return { role: 'homeowner', label: 'Homeowner' };
 function cadenceEmailBody(account, checkpoint, recipient, settings, balance, sig) {
 const money = '$' + Number(balance || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const who = escapeHtml(recipient.label);
-const name = escapeHtml(account.customer_name || 'your account');
-const invoiceRef = escapeHtml('INV-' + (10000 + account.id));
-const claimBit = account.claim_number ? ('<tr><td style="padding:4px 10px 4px 0;color:#615D53;">Claim</td><td style="padding:4px 0;font-weight:600;">' + escapeHtml(account.claim_number) + '</td></tr>') : '';
+const name = account.customer_name || 'your account';
+const invoiceRef = account.invoice_number || ('INV-' + (10000 + account.id));
+const row = function (label, value, pre) { return value ? ('<tr><td style="padding:4px 10px 4px 0;color:#615D53;vertical-align:top;">' + label + '</td><td style="padding:4px 0;font-weight:600;' + (pre ? 'white-space:pre-line;font-weight:400;' : '') + '">' + escapeHtml(String(value)) + '</td></tr>') : ''; };
+const acctLabel = account.qbo_parent && customerKey(account.qbo_parent) !== customerKey(account.customer_name) ? (account.customer_name + ' (' + account.qbo_parent + ')') : account.customer_name;
+const claimBit = row('Account', acctLabel) +
+row('PO #', account.po_number) +
+row('Unit #', account.unit_number) +
+(account.claim_number && account.claim_number !== account.po_number ? row('Claim', account.claim_number) : '') +
+row('Invoice date', account.invoiced_at ? String(account.invoiced_at).slice(0, 10) : null) +
+row('Work completed', account.work_description, true);
 let opening;
 if (checkpoint.kind === 'first_contact') {
-opening = 'We are following up on the invoice below for ' + name + '.';
+opening = 'Please find attached invoice ' + invoiceRef + ' for ' + name + '. The details are below for your records; the invoice PDF is attached.';
 } else if (checkpoint.kind === 'demand_letter') {
 opening = 'This is a formal demand for payment on the past-due invoice below for ' + name + '.';
 } else if (checkpoint.kind === 'noil') {
@@ -6647,7 +6760,7 @@ return '<div style="font-family:Arial,sans-serif;color:#171717;max-width:560px;"
 '<p>Hello ' + who + ',</p>' +
 '<p>' + escapeHtml(opening) + '</p>' +
 '<table style="border-collapse:collapse;margin:12px 0;">' +
-'<tr><td style="padding:4px 10px 4px 0;color:#615D53;">Invoice</td><td style="padding:4px 0;font-weight:600;">' + invoiceRef + '</td></tr>' +
+'<tr><td style="padding:4px 10px 4px 0;color:#615D53;">Invoice</td><td style="padding:4px 0;font-weight:600;">' + escapeHtml(invoiceRef) + '</td></tr>' +
 '<tr><td style="padding:4px 10px 4px 0;color:#615D53;">Balance due</td><td style="padding:4px 0;font-weight:600;">' + escapeHtml(money) + '</td></tr>' +
 claimBit +
 '</table>' +
@@ -6712,7 +6825,7 @@ const statusFilter = 'status=in.(' + CADENCE_OPEN_STATUSES.join(',') + ')&do_not
 let officeFilter = '';
 let scopeOwner = null;
 if (settings.user_id) {
-scopeOwner = await pgSelectOne(env, 'users', 'id=' + pgEq(settings.user_id) + '&select=role,office,offices,departments');
+scopeOwner = await pgSelectOne(env, 'users', 'id=' + pgEq(settings.user_id) + '&select=role,office,offices,departments,customer_scope');
 if (scopeOwner) officeFilter = accountScopeQuery(scopeOwner);
 }
 // Every open account the owner can see - a company with thousands of open
@@ -6736,6 +6849,8 @@ if (isDoNotContact(account)) { summary.skipped++; continue; }
 // Sensitive customers: the team contacts them by hand, never on a cadence.
 if (account.sensitive) { summary.skipped++; continue; }
 if (account.escalated) { summary.skipped++; continue; }
+// Cadence profile "Paused" on the invoice (or set for the whole account).
+if (cadenceProfileOf(account) === 'paused') { summary.skipped++; continue; }
 if (!account.invoiced_at) { summary.skipped++; continue; }
 if (isFutureDated(account, cadenceToday)) { summary.skipped++; continue; }
 const balance = Number(account.amount || 0) - Number(account.paid_amount || 0);
@@ -6761,13 +6876,21 @@ eligible.push({ account: account, balance: balance, ageDays: ageDays, due: due }
 // once in any seven days, so the rhythm is one statement a week per customer.
 // Demand letters and Notices of Intent to Lien stay per invoice (they are
 // formal letters about one invoice) and count toward the same weekly limit.
+// Revolve-style outreach (clAIms-ops companies): the FIRST touch on an
+// invoice is that invoice on its own - its IES PDF attached - to the invoice's
+// contact (usually a generic AP inbox). Every touch after that is the account
+// statement, sent to the account's statement email (the property manager or
+// client contact) when one is set, and it is logged on every invoice it
+// covers as "Outreach via Accounts with account statement".
+const opsFlow = claimsOpsOn(cadenceTenant);
 const groups = {};
 for (const item of eligible) {
 const a = item.account;
-const to = (a.contact_email || '').trim().toLowerCase();
+const statementTo = opsFlow ? String(a.statement_email || a.contact_email || '').trim() : String(a.contact_email || '').trim();
+const to = statementTo.toLowerCase();
 const custName = (a.qbo_parent || a.customer_name || '').trim();
 const key = customerKey(custName) + '|' + to;
-if (!groups[key]) groups[key] = { key: key, name: custName || (a.customer_name || 'your account'), to: (a.contact_email || '').trim(), items: [] };
+if (!groups[key]) groups[key] = { key: key, name: custName || (a.customer_name || 'your account'), to: statementTo, items: [] };
 groups[key].items.push(item);
 }
 const weeklyCap = (settings.max_per_week === null || settings.max_per_week === undefined) ? 2 : Number(settings.max_per_week);
@@ -6778,8 +6901,10 @@ const money = function (v) { return '$' + Number(v || 0).toLocaleString('en-US',
 // Sends one email (statement or single-invoice letter) and logs it against
 // every invoice it covers, so each invoice's ledger shows the touch and the
 // weekly rule can see it.
-async function cadenceDeliver(group, items, kind, cadenceDayOf, subject, html, threadKey, recipient, noteFor, activityKind, activityText) {
-const to = group.to;
+async function cadenceDeliver(group, items, kind, cadenceDayOf, subject, html, threadKey, recipient, noteFor, activityKind, activityText, opts) {
+opts = opts || {};
+const to = opts.to || group.to;
+const viaAccounts = !!opts.viaAccounts;
 const primary = items[0].account;
 const thread = await threadLoad(env, settings.tenant_id, threadKey);
 const join = threadJoin(thread, ownerMailbox, subject);
@@ -6821,7 +6946,7 @@ follow_up_count: (parseInt(a.follow_up_count, 10) || 0) + 1,
 last_contact: now.toISOString().slice(0, 10),
 responded: a.responded || 'sent',
 last_follow_up_at: now.toISOString(),
-last_follow_up_by: ownerLabel,
+last_follow_up_by: viaAccounts ? (ownerLabel + ' (Accounts tab)').slice(0, 160) : ownerLabel,
 last_follow_up_kind: kind,
 updated_at: now.toISOString()
 };
@@ -6873,10 +6998,15 @@ const group = groups[gk];
 group.items.sort(function (x, y) { return String(x.account.invoiced_at).localeCompare(String(y.account.invoiced_at)) || (Number(x.account.id) - Number(y.account.id)); });
 const to = group.to;
 const recipient = cadenceRecipient(group.items[0].account);
+// How often this customer's regular touch repeats: the tightest cadence
+// profile among their open invoices (weekly unless someone picked another).
+const intervalDays = group.items.reduce(function (m, it) { return Math.min(m, cadenceIntervalDays(it.account)); }, 7);
+const sinceIso = new Date(now.getTime() - intervalDays * 86400000).toISOString();
+const touchWord = intervalDays === 7 ? 'Weekly' : (intervalDays === 1 ? 'Daily' : 'Every ' + intervalDays + ' days');
 
 // What this customer has already had from the cadence in the last seven
 // days (any invoice, any teammate), and per invoice.
-let sentToCustomer = 0, regularThisWeek = false;
+let sentToCustomer = 0, regularThisWeek = false, statementsSoFar = 0;
 if (to) {
 const rows = await pgSelect(env, 'invoice_comms',
 'tenant_id=' + pgEq(settings.tenant_id) + '&recipient_email=' + pgEq(to) + '&sent_at=gte.' + encodeURIComponent(weekAgo) + '&status=' + pgEq('sent') + '&select=account_id,kind,sent_at&limit=200'
@@ -6884,16 +7014,31 @@ const rows = await pgSelect(env, 'invoice_comms',
 // Count emails, not rows: a statement logs one row per invoice it covered.
 const stamps = {}; rows.forEach(function (r) { stamps[String(r.sent_at).slice(0, 16) + '|' + r.kind] = 1; });
 sentToCustomer = Object.keys(stamps).length;
-// Any cadence email this week (statement, follow-up or a formal letter) is
-// the customer's touch for the week; the next statement waits a full week.
-regularThisWeek = rows.length > 0;
+// Any regular cadence email inside the interval (statement, follow-up or a
+// formal letter) is the customer's touch for it; the next waits a full interval.
+const inInterval = await pgSelect(env, 'invoice_comms',
+'tenant_id=' + pgEq(settings.tenant_id) + '&recipient_email=' + pgEq(to) + '&sent_at=gte.' + encodeURIComponent(sinceIso) + '&status=' + pgEq('sent') + '&kind=neq.first_contact&select=id&limit=1'
+) || [];
+regularThisWeek = inInterval.length > 0;
+// How many statements this recipient has already had: the wording moves
+// from "here is your statement" to firmer reminders instead of repeating.
+const past = await pgSelect(env, 'invoice_comms',
+'tenant_id=' + pgEq(settings.tenant_id) + '&recipient_email=' + pgEq(to) + '&status=' + pgEq('sent') + '&kind=' + pgEq('statement') + '&select=sent_at&limit=500'
+) || [];
+const pstamps = {}; past.forEach(function (r) { pstamps[String(r.sent_at).slice(0, 16)] = 1; });
+statementsSoFar = Object.keys(pstamps).length;
 }
 for (const it of group.items) {
 const recent = await pgSelect(env, 'invoice_comms',
-'account_id=' + pgEq(it.account.id) + '&sent_at=gte.' + encodeURIComponent(weekAgo) + '&select=id,status,kind,cadence_day'
+'account_id=' + pgEq(it.account.id) + '&sent_at=gte.' + encodeURIComponent(sinceIso) + '&select=id,status,kind,cadence_day'
 ) || [];
 it.touchedThisWeek = recent.some(function (r) { return r.status === 'sent'; });
 it.heldRecently = recent.some(function (r) { return r.status === 'held_for_review' || r.status === 'no_recipient' || r.status === 'no_sender'; });
+// Has this invoice had ANY outreach yet (its own first-contact email or a
+// manual send)? Until it has, the ops flow introduces it on its own rather
+// than folding it into a statement.
+const ever = await pgSelect(env, 'invoice_comms', 'account_id=' + pgEq(it.account.id) + '&status=' + pgEq('sent') + '&select=id&limit=1') || [];
+it.everSent = ever.length > 0 || (parseInt(it.account.follow_up_count, 10) || 0) > 0 || !!it.account.last_follow_up_at;
 it.retryRowId = null;
 if (it.due) {
 const already = await pgSelectOne(env, 'invoice_comms', 'account_id=' + pgEq(it.account.id) + '&cadence_day=' + pgEq(it.due.day) + '&select=id,status');
@@ -6934,10 +7079,38 @@ due.kind === 'noil' ? 'noil' : 'demand',
 if (ok) { sentToCustomer++; it.touchedThisWeek = true; regularThisWeek = true; }
 }
 
+// Ops flow, step one: an invoice that has never been contacted goes out on
+// its own - the invoice email with its IES PDF - to the invoice's own contact
+// (the generic AP address), once its day-1 checkpoint is reached. It does not
+// use up the customer's weekly statement.
+if (opsFlow) {
+for (const it of group.items) {
+if (it.everSent || it.touchedThisWeek) continue;
+if (!it.due || (it.due.kind !== 'first_contact' && it.due.kind !== 'followup')) continue;
+if (it.dueLogged && it.due.kind === 'first_contact') continue;
+const a = it.account;
+const invTo = String(a.contact_email || '').trim();
+const ck = { day: it.due.day, kind: 'first_contact' };
+const dayOf = function () { return ck.day; };
+if (settings.require_review || !invTo || noOwnSender) {
+await cadenceHold({ to: invTo, name: group.name }, [it], 'first_contact', dayOf, recipient, 'First contact due - invoice ' + (a.invoice_number || ('INV-' + (10000 + a.id))) + ' on its own (IES PDF attached)');
+continue;
+}
+const subject = 'Invoice ' + (a.invoice_number || ('INV-' + (10000 + a.id))) + ' - ' + (a.customer_name || 'your account');
+const html = cadenceEmailBody(a, ck, recipient, settings, it.balance, ownerSig);
+const ok = await cadenceDeliver(group, [it], 'first_contact', dayOf, subject, html, threadKeyInvoice(a.id), recipient,
+function () { return 'First outreach: invoice ' + (a.invoice_number || ('INV-' + (10000 + a.id))) + ' sent on its own to ' + recipient.label + ' (' + invTo + ') with the IES invoice PDF attached. Follow-ups continue via the account statement.'; },
+'followup', 'First outreach - invoice sent on its own with the IES PDF to ' + recipient.label + ' (' + invTo + ')', { to: invTo });
+// The invoice has had its introduction today: it joins the account statement
+// on the next regular turn, not in the same run.
+if (ok) { it.everSent = true; it.touchedThisWeek = true; it.dueLogged = true; }
+}
+}
+
 // The regular touch: due when any invoice reached a new checkpoint or has
 // gone seven days without being included in an email; at most one in any
 // seven days per customer.
-const regular = group.items.filter(function (it) { return !(it.due && (it.due.kind === 'demand_letter' || it.due.kind === 'noil') && !it.dueLogged); });
+const regular = group.items.filter(function (it) { return !(it.due && (it.due.kind === 'demand_letter' || it.due.kind === 'noil') && !it.dueLogged) && (!opsFlow || it.everSent); });
 if (!regular.length) continue;
 const needs = regular.filter(function (it) { return (it.due && !it.dueLogged && it.due.kind !== 'demand_letter' && it.due.kind !== 'noil') || !it.touchedThisWeek; });
 if (!needs.length) { summary.skipped++; continue; }
@@ -6948,6 +7121,24 @@ if (regularThisWeek || sentToCustomer >= weeklyCap) { summary.skipped++; continu
 // under its age in days for a weekly touch (unique per day, so a held
 // weekly touch is not re-logged daily - see heldRecently).
 const dayOf = function (it) { return (it.due && !it.dueLogged && it.due.kind !== 'demand_letter' && it.due.kind !== 'noil') ? it.due.day : it.ageDays; };
+if (opsFlow) {
+// Every touch after the invoice's own introduction is the account statement
+// (one invoice or twenty), to the account's statement email, logged on each
+// invoice as outreach via Accounts. Wording steps up with each statement.
+const total = regular.reduce(function (s, it) { return s + it.balance; }, 0);
+if (settings.require_review || !to || noOwnSender) {
+await cadenceHold(group, regular, 'statement', dayOf, recipient, touchWord + ' account statement due (' + regular.length + ' open invoice' + (regular.length === 1 ? '' : 's') + ', ' + money(total) + ')');
+continue;
+}
+const credit = await customerUnappliedCredit(env, settings.tenant_id, regular.map(function (it) { return it.account; }));
+const touchNo = statementsSoFar + 1;
+const subject = (touchNo >= 3 ? 'Reminder ' + touchNo + ': account statement - ' : 'Account statement - ') + group.name + ' (' + regular.length + ' open invoice' + (regular.length === 1 ? '' : 's') + ')';
+const html = cadenceStatementBody(group.name, regular, recipient, settings, ownerSig, now, { touchNo: touchNo, credit: credit, intervalDays: intervalDays });
+await cadenceDeliver(group, regular, 'statement', dayOf, subject, html, threadKeyAccount(group.name), recipient,
+function (it) { return 'Outreach via Accounts with account statement (#' + touchNo + ') sent to ' + recipient.label + ' (' + to + ') covering ' + regular.length + ' open invoice' + (regular.length === 1 ? '' : 's') + ', ' + money(total) + '.'; },
+'followup', 'Outreach via Accounts - account statement #' + touchNo + ' (' + regular.length + ' open invoice' + (regular.length === 1 ? '' : 's') + ', ' + money(total) + ') sent automatically to ' + recipient.label + ' (' + to + ')', { viaAccounts: true });
+continue;
+}
 if (regular.length === 1) {
 const it = regular[0]; const a = it.account;
 const kind = (it.due && !it.dueLogged) ? it.due.kind : 'followup';
@@ -6978,9 +7169,34 @@ function (it) { return 'Account statement sent to ' + recipient.label + ' (' + t
 return summary;
 }
 
-// The weekly account statement email: every open invoice for the customer,
-// oldest first, with its date, age and balance, and the total.
-function cadenceStatementBody(customerName, items, recipient, settings, sig, now) {
+// Unapplied payments / credit memos QuickBooks holds for a customer (and the
+// sub-customers under the same parent). Mentioned in the email body when the
+// customer also has open invoices - never on the statement PDF itself.
+async function customerUnappliedCredit(env, tenantId, accounts) {
+try {
+const names = {};
+(accounts || []).forEach(function (a) { [a.customer_name, a.qbo_parent].forEach(function (n) { if (n) names[String(n).trim()] = 1; }); });
+const list = Object.keys(names);
+if (!list.length) return 0;
+const rows = await pgSelect(env, 'unapplied_credits', 'tenant_id=' + pgEq(tenantId) + '&or=(customer_name.' + pgInList(list) + ',parent_name.' + pgInList(list) + ')&select=amount,kind&limit=500') || [];
+let total = 0;
+rows.forEach(function (r) { const v = Number(r.amount || 0); if (v > 0) total += v; });
+return Math.round(total * 100) / 100;
+} catch (e) { return 0; }
+}
+function unappliedCreditSentence(credit, openTotal) {
+if (!(credit > 0.005)) return '';
+const money = function (v) { return '$' + Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+const remaining = Math.max(0, Number(openTotal || 0) - credit);
+return 'Our records also show ' + money(credit) + ' in unapplied payments or credits on your account. Once that is applied, the remaining balance is ' + money(remaining) + '. If you would like it applied to a specific invoice, reply and let us know.';
+}
+
+// The account statement email: every open invoice for the customer, oldest
+// first, with its date, PO number (when the invoices carry one), age and
+// balance, and the total. opts.touchNo steps the wording up with each
+// statement so repeat reminders do not read as copies of the first one.
+function cadenceStatementBody(customerName, items, recipient, settings, sig, now, opts) {
+opts = opts || {};
 const money = function (v) { return '$' + Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
 const fmtDate = function (d) { try { return new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'America/Chicago' }); } catch (e) { return String(d || '').slice(0, 10); } };
 const who = escapeHtml(recipient.label);
@@ -6989,22 +7205,42 @@ const total = items.reduce(function (s, it) { return s + Number(it.balance || 0)
 const oldest = items.reduce(function (m, it) { return Math.max(m, it.ageDays || 0); }, 0);
 const th = function (t, right) { return '<th style="text-align:' + (right ? 'right' : 'left') + ';padding:6px 10px;border-bottom:1px solid #D9D4C7;font-size:12px;color:#615D53;font-weight:600;">' + t + '</th>'; };
 const td = function (t, right, bold) { return '<td style="text-align:' + (right ? 'right' : 'left') + ';padding:6px 10px;border-bottom:1px solid #EEEBE3;font-size:13px;' + (bold ? 'font-weight:600;' : '') + '">' + t + '</td>'; };
+const hasPo = items.some(function (it) { return it.account.po_number; });
 const rows = items.map(function (it) {
 const a = it.account;
 const ref = escapeHtml(a.invoice_number || ('INV-' + (10000 + a.id)));
 const job = a.customer_name && a.qbo_parent && customerKey(a.customer_name) !== customerKey(a.qbo_parent) ? '<div style="font-size:11px;color:#615D53;">' + escapeHtml(a.customer_name) + '</div>' : '';
-const claim = a.claim_number ? '<div style="font-size:11px;color:#615D53;">Claim ' + escapeHtml(a.claim_number) + '</div>' : '';
-return '<tr>' + td(ref + job + claim) + td(escapeHtml(fmtDate(a.invoiced_at))) + td(String(it.ageDays) + ' days', true) + td(escapeHtml(money(it.balance)), true, true) + '</tr>';
+const claim = a.claim_number && a.claim_number !== a.po_number ? '<div style="font-size:11px;color:#615D53;">Claim ' + escapeHtml(a.claim_number) + '</div>' : '';
+const unit = a.unit_number ? '<div style="font-size:11px;color:#615D53;">Unit ' + escapeHtml(a.unit_number) + '</div>' : '';
+return '<tr>' + td(ref + job + claim + unit) + (hasPo ? td(escapeHtml(a.po_number || '-')) : '') + td(escapeHtml(fmtDate(a.invoiced_at))) + td(String(it.ageDays) + ' days', true) + td(escapeHtml(money(it.balance)), true, true) + '</tr>';
 }).join('');
+const touchNo = Number(opts.touchNo || 1);
+const n = items.length + ' open invoice' + (items.length === 1 ? '' : 's');
+let opening, closing;
+if (touchNo <= 1) {
+opening = 'Below is the current account statement for ' + name + ': ' + n + ' totalling ' + escapeHtml(money(total)) + (oldest >= 30 ? ', the oldest ' + oldest + ' days past the invoice date' : '') + '.';
+closing = 'If any of these have already been paid, please reply with the payment details and we will reconcile them. Otherwise, please let us know when we can expect payment.';
+} else if (touchNo === 2) {
+opening = 'Following up on the statement we sent previously for ' + name + '. The ' + n + ' below ' + (items.length === 1 ? 'remains' : 'remain') + ' open, totalling ' + escapeHtml(money(total)) + '.';
+closing = 'Could you let us know where these stand on your end, or when payment is scheduled? If something is holding one up (a missing PO, W-9 or lien waiver), tell us and we will get it over right away.';
+} else if (touchNo === 3) {
+opening = 'This is our third statement for ' + name + '. The ' + n + ' below ' + (items.length === 1 ? 'is' : 'are') + ' still unpaid, totalling ' + escapeHtml(money(total)) + (oldest >= 30 ? ', with the oldest now ' + oldest + ' days past the invoice date' : '') + '.';
+closing = 'We would appreciate a payment date by return email. If any invoice is in dispute or has been paid, please reply with the details so we can reconcile it today.';
+} else {
+opening = 'Despite several reminders, the ' + n + ' below for ' + name + ' ' + (items.length === 1 ? 'remains' : 'remain') + ' unpaid, totalling ' + escapeHtml(money(total)) + (oldest >= 30 ? ' (oldest ' + oldest + ' days)' : '') + '.';
+closing = 'Please reply with a payment date or the reason payment is being held. If we do not hear back, this account will be escalated for further action.';
+}
+const creditNote = unappliedCreditSentence(opts.credit, total);
 return '<div style="font-family:Arial,sans-serif;color:#171717;max-width:620px;">' +
 '<p>Hello ' + who + ',</p>' +
-'<p>' + 'Below is the current account statement for ' + name + ': ' + items.length + ' open invoice' + (items.length === 1 ? '' : 's') + ' totalling ' + escapeHtml(money(total)) + (oldest >= 30 ? ', the oldest ' + oldest + ' days past the invoice date' : '') + '.</p>' +
+'<p>' + opening + '</p>' +
 '<table style="border-collapse:collapse;width:100%;margin:12px 0;">' +
-'<tr>' + th('Invoice') + th('Invoice date') + th('Age', true) + th('Balance due', true) + '</tr>' +
+'<tr>' + th('Invoice') + (hasPo ? th('PO #') : '') + th('Invoice date') + th('Age', true) + th('Balance due', true) + '</tr>' +
 rows +
-'<tr><td colspan="3" style="padding:8px 10px;text-align:right;font-weight:600;">Total due</td><td style="padding:8px 10px;text-align:right;font-weight:700;">' + escapeHtml(money(total)) + '</td></tr>' +
+'<tr><td colspan="' + (hasPo ? 4 : 3) + '" style="padding:8px 10px;text-align:right;font-weight:600;">Total due</td><td style="padding:8px 10px;text-align:right;font-weight:700;">' + escapeHtml(money(total)) + '</td></tr>' +
 '</table>' +
-'<p>If any of these have already been paid, please reply with the payment details and we will reconcile them. Otherwise, please let us know when we can expect payment.</p>' +
+'<p>' + escapeHtml(closing) + '</p>' +
+(creditNote ? '<p>' + escapeHtml(creditNote) + '</p>' : '') +
 '<p style="margin-top:18px;margin-bottom:0;">Thank you,</p>' +
 (sig ? sig.html : '<p style="margin-top:4px;">' + escapeHtml(settings.sender_name || 'Accounts Receivable') + '</p>') +
 '</div>';
@@ -7016,6 +7252,19 @@ rows +
 // tenant-wide, managers and employees are scoped to their office by the sweep.
 // Mirrors the cadence the dashboard describes: touches on days 1/3/5/7/10/15/25,
 // a demand letter at day 30 and a Notice of Intent to Lien at day 40.
+// Per-invoice / per-account cadence profiles, picked from a select on the
+// Invoice Queue or the Accounts tab. The profile sets how often the regular
+// touch (statement or follow-up) repeats; 'paused' takes the invoice out of
+// automation entirely. Null means the owner's team cadence (weekly).
+const CADENCE_PROFILES = {
+standard: { label: 'Standard (weekly)', days: 7 },
+firm: { label: 'Firm (every 3 days)', days: 3 },
+gentle: { label: 'Gentle (every 2 weeks)', days: 14 },
+monthly: { label: 'Monthly', days: 30 },
+paused: { label: 'Paused (no automated outreach)', days: 0 }
+};
+function cadenceProfileOf(account) { const k = String((account && account.cadence_profile) || '').toLowerCase(); return CADENCE_PROFILES[k] ? k : 'standard'; }
+function cadenceIntervalDays(account) { return CADENCE_PROFILES[cadenceProfileOf(account)].days || 7; }
 const CADENCE_DEFAULTS = { enabled: false, require_review: true, max_per_week: 2, contact_days: [1, 3, 5, 7, 10, 15, 25], demand_letter_day: 30, noil_day: 40, quiet_start: '20:00', quiet_end: '08:00', time_zone: 'America/Chicago', sender_name: null, reply_to: null };
 async function handleCadenceSettingsGet(request, env) {
 const user = await getSessionUser(request, env);
@@ -7123,7 +7372,7 @@ async function handleCadenceSettingsTeam(request, env) {
 const user = await getSessionUser(request, env);
 if (!user) return json({ ok: false }, 401);
 if (!claimsOpsOn(user)) return json({ ok: false, error: 'Team cadences are not enabled for this company.' }, 403);
-let users = await pgSelect(env, 'users', 'tenant_id=' + pgEq(user.tenant_id) + '&status=in.(active,pending)&select=id,email,full_name,role,office,offices,departments&order=id.asc') || [];
+let users = await pgSelect(env, 'users', 'tenant_id=' + pgEq(user.tenant_id) + '&status=in.(active,pending)&select=id,email,full_name,role,office,offices,departments,customer_scope&order=id.asc') || [];
 // Same visibility as the Team tab: admins see the whole company; a manager
 // or employee sees the teammates who work their city (and the company-wide
 // people), never another city's team.
@@ -7141,6 +7390,7 @@ return {
 userId: u.id, name: u.full_name || u.email, email: u.email, role: u.role,
 office: u.role === 'admin' ? null : (u.office || null), offices: u.role === 'admin' ? null : userOffices(u), officeLabel: (u.role === 'admin' || !userOffices(u)) ? 'All cities' : userOffices(u).map(function (k) { return offices[k] || k; }).join(', '),
 departments: u.role === 'admin' ? null : depts, departmentLabels: (u.role === 'admin' || !depts) ? ['All businesses'] : depts.map(function (k) { return departments[k] || k; }),
+customerScope: u.role === 'admin' ? null : (u.customer_scope || null),
 enabled: !!r.enabled, requireReview: r.require_review !== false, maxPerWeek: r.max_per_week, contactDays: r.contact_days || [], demandLetterDay: r.demand_letter_day || null, noilDay: r.noil_day || null,
 quietStart: r.quiet_start, quietEnd: r.quiet_end, timeZone: r.time_zone, configured: !!byUser[String(u.id)],
 canEdit: user.role === 'admin' || String(u.id) === String(user.id), isSelf: String(u.id) === String(user.id)
@@ -7226,7 +7476,7 @@ const settingsRows = await pgSelect(env, 'cadence_settings', 'select=*&enabled=i
 const owners = {};
 for (const r of settingsRows) {
 if (!r.user_id) continue;
-try { const o = await pgSelectOne(env, 'users', 'id=' + pgEq(r.user_id) + '&select=id,role,office,offices,departments'); if (o) owners[String(r.id)] = o; } catch (e) {}
+try { const o = await pgSelectOne(env, 'users', 'id=' + pgEq(r.user_id) + '&select=id,role,office,offices,departments,customer_scope'); if (o) owners[String(r.id)] = o; } catch (e) {}
 }
 const peers = { rows: settingsRows, owners: owners };
 const results = [];
@@ -7893,10 +8143,10 @@ updated_at: now.toISOString()
 }).catch(function () {});
 await pgInsert(env, 'account_notes', { occurred_at: now.toISOString(),
 tenant_id: user.tenant_id, account_id: a.id,
-body: 'Account Statement (' + accounts.length + ' invoice' + (accounts.length === 1 ? '' : 's') + ') sent to ' + to + ' by ' + who + ' from the Accounts tab.',
+body: 'Outreach via Accounts with account statement (' + accounts.length + ' invoice' + (accounts.length === 1 ? '' : 's') + ') sent to ' + to + ' by ' + who + '.',
 author_name: who, source: 'dashboard'
 }).catch(function () {});
-await logUserActivity(env, user, a, 'followup', 'Account Statement sent from the Accounts tab to ' + to + ' - "' + subjectUsed + '" (' + accounts.length + ' invoice' + (accounts.length === 1 ? '' : 's') + ' for ' + customerName + ')' + (sentVia === 'mailbox' ? ' from their own mailbox' : ''));
+await logUserActivity(env, user, a, 'followup', 'Outreach via Accounts - account statement sent to ' + to + ' - "' + subjectUsed + '" (' + accounts.length + ' invoice' + (accounts.length === 1 ? '' : 's') + ' for ' + customerName + ')' + (sentVia === 'mailbox' ? ' from their own mailbox' : ''));
 }
 return json({ ok: true, via: sentVia, to: to, subject: subjectUsed, threaded: acctJoin.joined, sentFrom: sentVia === 'mailbox' ? (mailbox && mailbox.email) : sender.from, invoices: accounts.length, statement: statementRow ? statementToJson(statementRow) : null });
 }
@@ -9000,7 +9250,7 @@ const money = function (n) { return n == null ? null : Number(n); };
 return json({
 ok: true,
 account: {
-id: a.id, customerName: a.customer_name, invoiceNumber: a.invoice_number || ('INV-' + (10000 + a.id)), claimNumber: a.claim_number,
+id: a.id, customerName: a.customer_name, invoiceNumber: a.invoice_number || ('INV-' + (10000 + a.id)), claimNumber: a.claim_number, poNumber: a.po_number || null, unitNumber: a.unit_number || null, workDescription: a.work_description || null, portalUploadedAt: a.portal_uploaded_at || null, portalUploadedBy: a.portal_uploaded_by || null, cadenceProfile: a.cadence_profile || null, statementEmail: a.statement_email || null, qboParent: a.qbo_parent || null,
 amount: money(a.amount), paidAmount: money(a.paid_amount), paidAt: a.paid_at, status: a.status, invoicedAt: a.invoiced_at,
 payer: a.payer, contact: a.contact, contactEmail: a.contact_email, office: a.office, department: a.department, category: a.category,
 followUpCount: a.follow_up_count || 0, lastContact: a.last_contact, currentlyWith: a.currently_with, responded: a.responded, responseSummary: a.response_summary,
@@ -9164,6 +9414,13 @@ payer: a.payer,
 contact: a.contact,
 contactEmail: a.contact_email,
 claimNumber: a.claim_number,
+poNumber: a.po_number || null,
+unitNumber: a.unit_number || null,
+workDescription: a.work_description || null,
+portalUploadedAt: a.portal_uploaded_at || null,
+portalUploadedBy: a.portal_uploaded_by || null,
+cadenceProfile: a.cadence_profile || null,
+statementEmail: a.statement_email || null,
 amount: a.amount,
 invoicedDate: a.invoiced_at,
 days: days,
@@ -9296,18 +9553,27 @@ const user = await getSessionUser(request, env);
 if (!user) return json({ ok: false }, 401);
 let rows;
 if (user.role === 'admin') {
-rows = await pgSelect(env, 'users', 'tenant_id=' + pgEq(user.tenant_id) + '&select=id,email,full_name,role,office,offices,departments,status&order=id.asc');
+rows = await pgSelect(env, 'users', 'tenant_id=' + pgEq(user.tenant_id) + '&select=id,email,full_name,role,office,offices,departments,customer_scope,status&order=id.asc');
 } else {
 // Managers and employees see only teammates at their own office; admins
 // (handled above) see everyone in the company. A user always sees their
 // own row, even if no office is set on their profile.
-const all = await pgSelect(env, 'users', 'tenant_id=' + pgEq(user.tenant_id) + '&select=id,email,full_name,role,office,offices,departments,status&order=id.asc') || [];
+const all = await pgSelect(env, 'users', 'tenant_id=' + pgEq(user.tenant_id) + '&select=id,email,full_name,role,office,offices,departments,customer_scope,status&order=id.asc') || [];
 rows = all.filter(function (u) { return String(u.id) === String(user.id) || officesOverlap(user, u); });
 }
-return json({ ok: true, team: (rows || []).map(function (r) { return Object.assign({}, r, { departments: userDepartments(r), offices: r.role === 'admin' ? null : userOffices(r) }); }) });
+return json({ ok: true, team: (rows || []).map(function (r) { return Object.assign({}, r, { departments: userDepartments(r), offices: r.role === 'admin' ? null : userOffices(r), customerScope: r.role === 'admin' ? null : (r.customer_scope || null) }); }) });
 }
 
 // Business access for a teammate: null (all) or a list of valid department keys.
+// Free-text customer access patterns ("billingsley, thousand oaks"): kept
+// as typed (trimmed, de-duplicated), null when empty = every customer.
+function parseCustomerScope(v) {
+if (v === undefined || v === null) return null;
+const list = String(v).split(/[,;\n]+/).map(function (x) { return x.trim().replace(/[(),*%"\\]/g, ''); }).filter(function (x) { return x.length >= 2; });
+const seen = {}; const out = [];
+list.forEach(function (x) { const k = x.toLowerCase(); if (!seen[k]) { seen[k] = 1; out.push(x); } });
+return out.length ? out.slice(0, 20).join(', ').slice(0, 500) : null;
+}
 function parseDepartmentAccess(raw, departments) {
 if (raw === undefined || raw === null || raw === '' || raw === 'all') return { value: null };
 const list = Array.isArray(raw) ? raw : String(raw).split(',');
@@ -9380,7 +9646,7 @@ const resetToken = sendNow ? randomToken() : null;
 const resetExpires = sendNow ? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString() : null;
 const insertedUser = await pgInsert(env, 'users', {
 tenant_id: user.tenant_id, email: email, password_hash: throwawayHash, salt: throwawaySalt, role: role,
-email_verified: true, status: sendNow ? 'active' : 'pending', full_name: fullName || null, office: officeValue, offices: officesValue, departments: departmentsValue,
+email_verified: true, status: sendNow ? 'active' : 'pending', full_name: fullName || null, office: officeValue, offices: officesValue, departments: departmentsValue, customer_scope: role === 'admin' ? null : parseCustomerScope(body.customerScope),
 reset_token: resetToken, reset_expires: resetExpires, invited_by: user.id
 });
 const newUserId = insertedUser ? insertedUser.id : null;
@@ -9445,7 +9711,7 @@ let body;
 try { body = await request.json(); } catch (e) { body = {}; }
 const id = parseInt(body.id, 10);
 if (!id) return json({ ok: false, error: 'Missing id' }, 400);
-const target = await pgSelectOne(env, 'users', 'id=' + pgEq(id) + '&tenant_id=' + pgEq(user.tenant_id) + '&select=id,email,full_name,role,office,offices,departments,status');
+const target = await pgSelectOne(env, 'users', 'id=' + pgEq(id) + '&tenant_id=' + pgEq(user.tenant_id) + '&select=id,email,full_name,role,office,offices,departments,customer_scope,status');
 if (!target) return json({ ok: false, error: 'User not found' }, 404);
 if (String(target.id) === String(user.id)) return json({ ok: false, error: 'Change your own details from the profile card on My Account.' }, 400);
 const patch = {};
@@ -9476,7 +9742,8 @@ const deptCheck = parseDepartmentAccess(body.departments, resolveDepartments(use
 if (deptCheck.error) return json({ ok: false, error: deptCheck.error }, 400);
 patch.departments = deptCheck.value; // null = every business
 }
-if (newRole === 'admin') { patch.departments = null; patch.offices = null; }
+if (body.customerScope !== undefined) patch.customer_scope = parseCustomerScope(body.customerScope);
+if (newRole === 'admin') { patch.departments = null; patch.offices = null; patch.customer_scope = null; }
 if (!Object.keys(patch).length) return json({ ok: false, error: 'Nothing to change.' }, 400);
 await pgUpdate(env, 'users', 'id=' + pgEq(id) + '&tenant_id=' + pgEq(user.tenant_id), patch);
 const offices2 = resolveOffices(user.tenant_offices);
@@ -12020,7 +12287,7 @@ async function handleMe(request, env) {
     // allDepartments always carries the full list (team views compare across it).
     departments: (function () { const all = resolveDepartments(user.tenant_departments); const mine = userDepartments(user); if (user.role === 'admin' || !mine) return all; const out = {}; mine.forEach(function (k) { if (all[k]) out[k] = all[k]; }); return Object.keys(out).length ? out : all; })(),
     allDepartments: resolveDepartments(user.tenant_departments),
-    access: { office: user.role === 'admin' ? null : (user.office || null), offices: user.role === 'admin' ? null : userOffices(user), departments: user.role === 'admin' ? null : userDepartments(user) },
+    access: { office: user.role === 'admin' ? null : (user.office || null), offices: user.role === 'admin' ? null : userOffices(user), departments: user.role === 'admin' ? null : userDepartments(user), customerScope: user.role === 'admin' ? null : (user.customer_scope || null) },
     features: tenantFeatures(user),
     demandTemplate: demandTemplateOf(user),
     demandMergeFields: DEMAND_MERGE_FIELDS,
@@ -12267,6 +12534,7 @@ return handleSendingDomainVerify(request, env);
 if (url.pathname === '/api/quickbooks/connect' && request.method === 'GET') { return handleQuickBooksConnect(request, env); }
 if (url.pathname === '/api/quickbooks/callback' && request.method === 'GET') { return handleQuickBooksCallback(request, env, ctx); }
 if (url.pathname === '/api/quickbooks/status' && request.method === 'GET') { return handleQuickBooksStatus(request, env, ctx); }
+if (url.pathname === '/api/quickbooks/backfill-details' && request.method === 'POST') { return handleQuickBooksBackfillDetails(request, env); }
 if (url.pathname === '/api/quickbooks/department' && request.method === 'POST') { return handleQuickBooksDepartment(request, env, ctx); }
 if (url.pathname === '/api/quickbooks/diagnose' && request.method === 'GET') { return handleQuickBooksDiagnose(request, env); }
 if (url.pathname === '/api/quickbooks/tieout' && request.method === 'POST') { return handleQuickBooksTieout(request, env); }
