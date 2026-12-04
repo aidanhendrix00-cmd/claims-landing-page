@@ -3840,10 +3840,24 @@ async function loadRealAccountsNow(){
       // and then quietly - the Integrations card is the one place a sync is
       // meant to be visible, so its "last synced" line still ticks over.
       let fp = null;
-      if (__accountsLoadedOnce) { try { fp = JSON.stringify([invoices, paymentsLog, state.commsLog, state.responsesLog]); } catch (e) { fp = null; } }
+      // A full JSON.stringify of 50,000 invoices is tens of megabytes of
+      // string work on the main thread every refresh - enough to stutter a
+      // scroll. Hash the fields that change instead.
+      const fingerprintOf = function(inv, pays, comms, resps){
+        try {
+          let h = 0, n = 0;
+          const mix = function(str){ str = String(str == null ? '' : str); for (let i = 0; i < str.length; i++) { h = (h * 31 + str.charCodeAt(i)) | 0; } n++; };
+          (inv || []).forEach(function(a){ mix(a.id); mix(a.name); mix(a.amount); mix(a.amountPaid); mix(a.jobStatus); mix(a.contact); mix(a.contactEmail); mix(a.lastContact); mix(a.lastFollowUpAt); mix(a.lastUpdatedAtDay); mix(a.escalated); mix(a.sensitive); mix(a.doNotContact); mix(a.claimStatus); mix(a.currentlyWith); mix(a.projectedPaymentDate); mix(a.lastDayOnSite); mix(a.noilSentAt); mix(a.demandLetterSentAt); mix(a.lienFiled); mix(a.note); mix(a.followups && a.followups.length); mix(a.activity && a.activity.length); mix(a.documents && a.documents.length); mix(a.cadenceSent); mix(a.needsAttention); });
+          (pays || []).forEach(function(p){ mix(p.id || p.paymentId); mix(p.amount); mix(p.paidDate || p.date); });
+          (comms || []).forEach(function(c){ mix(c.id); mix(c.sentAt); });
+          (resps || []).forEach(function(r){ mix(r.id); mix(r.receivedAt); });
+          return n + ':' + h;
+        } catch (e) { return null; }
+      };
+      if (__accountsLoadedOnce) fp = fingerprintOf(invoices, paymentsLog, state.commsLog, state.responsesLog);
       else {
         // First load: paint now, take the fingerprint once the page is idle.
-        setTimeout(function(){ try { __accountsFingerprint = JSON.stringify([state.invoices, state.paymentsLog, state.commsLog, state.responsesLog]); } catch (e) {} }, 1500);
+        setTimeout(function(){ __accountsFingerprint = fingerprintOf(state.invoices, state.paymentsLog, state.commsLog, state.responsesLog); }, 1500);
       }
       const unchanged = __accountsLoadedOnce && fp !== null && fp === __accountsFingerprint;
       if (__accountsLoadedOnce) __accountsFingerprint = fp;
@@ -3851,7 +3865,7 @@ async function loadRealAccountsNow(){
       if (typeof renderAll === 'function') {
         if (!__accountsLoadedOnce) { renderAll(); pmark('first-render-done'); }
         else if (unchanged) quietRender(function(){ try { renderCustomIntegrations(); } catch (e) {} });
-        else quietRender(renderAll);
+        else renderKeepingScroll(function(){ quietRender(renderAll); });
       }
       __accountsLoadedOnce = true;
     } catch (err) {
@@ -3867,11 +3881,32 @@ async function loadRealAccountsNow(){
   // throws away what they were doing, so refreshes wait until the dashboard
   // is idle and run as soon as it is.
   let __reloadDeferred = false;
+  // A refresh that lands while someone is scrolling or clicking shows up as a
+  // stutter or a jump (the view is rebuilt under them). Treat the last couple
+  // of seconds of pointer, wheel or key activity as busy too; the 4-second
+  // retry below picks the refresh up as soon as they pause.
+  let __lastUserInput = 0;
+  ['wheel', 'scroll', 'pointerdown', 'pointermove', 'keydown', 'touchstart', 'touchmove'].forEach(function(ev){
+    try { window.addEventListener(ev, function(){ __lastUserInput = Date.now(); }, { passive: true, capture: true }); } catch (e) {}
+  });
   function dashboardBusy(){
     const ae = document.activeElement;
     if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return true;
     if (document.querySelector('.overlay.open')) return true;
+    if (Date.now() - __lastUserInput < 2000) return true;
     return false;
+  }
+  // Re-render without moving the page: remember where the window and the
+  // scrollable panes are, rebuild, then put them back before the next paint.
+  function renderKeepingScroll(fn){
+    const y = window.scrollY, x = window.scrollX;
+    const panes = Array.from(document.querySelectorAll('#sheet-wrap, .table-wrap, .log-wrap, [style*="overflow"]')).filter(function(el){ return el.scrollTop > 0 || el.scrollLeft > 0; }).map(function(el){ return { el: el, top: el.scrollTop, left: el.scrollLeft }; });
+    fn();
+    const restore = function(){
+      try { window.scrollTo(x, y); } catch (e) {}
+      panes.forEach(function(p){ try { if (p.el.isConnected) { p.el.scrollTop = p.top; p.el.scrollLeft = p.left; } } catch (e) {} });
+    };
+    restore(); try { requestAnimationFrame(restore); } catch (e) {}
   }
   function refreshRealAccountsIfIdle(){
     if (!state.currentUser) return;
@@ -4369,8 +4404,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
       pagerHTML(pg, 'items', 'top') + '<div style="overflow-x:auto;"><table class="log"><thead><tr><th>Customer</th><th>QuickBooks file</th>' + (bizHidden() ? '' : '<th>Business</th>') + '<th>Type</th><th>Reference</th><th>Date</th><th>Age</th><th class="amt">Amount</th><th class="amt">Customer open balance</th><th class="amt">Could clear</th><th>Flags</th></tr></thead><tbody>' +
       pg.rows.map(function(r){
         const flags = (r.badDebt ? '<span class="badge baddebt" title="' + r.badDebt + ' invoice' + (r.badDebt === 1 ? '' : 's') + ' written off, ' + money2(r.writtenOff) + '">BAD DEBT ' + money2(r.writtenOff) + '</span>' : '') +
-          (r.openBal <= 0.005 && r.rollupBal <= 0.005 ? '<span class="badge" style="background:#EEF1F4;color:#4A5561;border-color:#D9DEE3;" title="' + (r.ownCount ? 'This customer has no open invoices: likely an overpayment or a refund' : 'No invoices for this customer in clAIms: the credit is sitting on the customer with nothing to apply it to') + '">NOTHING OPEN</span>' : '') +
-          (r.openBal <= 0.005 && r.rollupBal > 0.005 ? '<span class="badge" style="background:#EEF1F4;color:#4A5561;border-color:#D9DEE3;" title="This customer has no open invoices of its own; the open balance is on other customers under ' + hEsc(r.parentName || '') + '. In QuickBooks, change the payment\'s customer to the parent to apply it to those invoices.">NOTHING OPEN HERE</span>' : '') +
+          (r.openBal <= 0.005 ? '<span class="badge" style="background:#EEF1F4;color:#4A5561;border-color:#D9DEE3;" title="' + (r.ownCount ? 'This customer has no open invoices: likely an overpayment or a refund' : 'No invoices for this customer in clAIms: the credit is sitting on the customer with nothing to apply it to') + '">NOTHING OPEN</span>' : '') +
           (r.age !== null && r.age > 90 ? '<span class="badge stale">' + r.age + 'D UNAPPLIED</span>' : '');
         return '<tr>' +
           '<td>' + (r.firstId ? acctLink(r.firstId, r.customerName) : '<a class="acct-link" href="#" onclick="event.preventDefault();event.stopPropagation();openAccountPanel(' + JSON.stringify(r.panelKey).replace(/"/g, '&quot;') + ')" title="' + (r.group ? 'No invoices of its own in clAIms - opens the ' + hEsc(r.parentName || r.customerName) + ' account' : 'No invoices for this customer in clAIms, so nothing is due - opens the account with its credits') + '">' + hEsc(r.customerName) + '</a>' + (r.group ? '' : '<div style="font-size:11px;color:var(--slate-soft);">no invoices · nothing due</div>')) + (r.parentName ? '<div style="font-size:11px;color:var(--slate-soft);">under ' + hEsc(r.parentName) + '</div>' : '') + '</td>' +
@@ -4381,8 +4415,8 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
           '<td style="white-space:nowrap;">' + (r.date ? fmtDate(r.date) : '—') + '</td>' +
           '<td>' + (r.age === null ? '—' : r.age + 'd') + '</td>' +
           '<td class="amt">' + money2(r.amount) + (r.totalAmount && Number(r.totalAmount) > Number(r.amount) + 0.005 ? '<span class="paid-sub">of ' + money2(r.totalAmount) + ' total</span>' : '') + '</td>' +
-          '<td class="amt">' + money2(r.openBal) + '<span class="paid-sub">' + (r.ownCount ? r.ownOpenCount + ' open invoice' + (r.ownOpenCount === 1 ? '' : 's') : 'nothing due') + '</span>' + (r.parentName && r.group && Math.abs(r.rollupBal - r.openBal) > 0.005 ? '<span class="paid-sub" title="Open balance across every customer under ' + hEsc(r.parentName) + ', the way the IES A/R aging nets this credit">' + hEsc(r.parentName) + ' roll-up ' + money2(r.rollupBal) + ' · ' + r.rollupOpenCount + ' open</span>' : '') + '</td>' +
-          '<td class="amt">' + (r.covers > 0.005 ? '<b>' + money2(r.covers) + '</b>' : '—' + (r.openBal <= 0.005 && r.rollupBal > 0.005 && r.parentName ? '<span class="paid-sub" title="Nothing open on ' + hEsc(r.customerName) + ' itself. ' + hEsc(r.parentName) + '\'s other sub-customers have ' + money2(r.rollupBal) + ' open; in QuickBooks, edit the payment and change its customer to ' + hEsc(r.parentName) + ' to apply it to those invoices">' + money2(Math.min(Number(r.amount || 0), r.rollupBal)) + ' if moved to ' + hEsc(r.parentName) + '</span>' : '')) + '</td>' +
+          '<td class="amt">' + money2(r.openBal) + '<span class="paid-sub">' + (r.ownCount ? r.ownOpenCount + ' open invoice' + (r.ownOpenCount === 1 ? '' : 's') : 'nothing due') + '</span></td>' +
+          '<td class="amt">' + (r.covers > 0.005 ? '<b>' + money2(r.covers) + '</b>' : '—') + '</td>' +
           '<td style="white-space:nowrap;">' + flags + '</td>' +
         '</tr>';
       }).join('') + '</tbody></table></div>' + pagerHTML(pg, 'items', 'bottom');
@@ -4419,7 +4453,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
     document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
     document.getElementById('view-' + view).classList.add('active');
     renderViewIfStale(view);
-    if(view === 'sheet') setTimeout(function(){ fitSheetWrap(); scrollSheetIntoPlace(); }, 0);
+    if(view === 'sheet') setTimeout(function(){ fitSheetWrap(); }, 0);
     else if(document.body.classList.contains('sheet-fullscreen')) sheetFullscreen(false);
     if(view === 'activity' && typeof loadEmployeeActivity === 'function') loadEmployeeActivity(false);
   });
