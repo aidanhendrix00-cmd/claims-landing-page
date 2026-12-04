@@ -243,8 +243,24 @@
   .sens-box{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);margin:10px 0;font-size:13px;}
   .sens-box.on{border-color:#5B2A86;background:#F5EFFB;}
   .sens-box .sens-sub{font-size:12px;color:var(--slate);margin-top:2px;}
-  .sens-actions{display:flex;flex-direction:column;gap:6px;flex-shrink:0;}
+  .sens-actions{display:flex;flex-direction:column;gap:6px;flex-shrink:0;align-items:flex-end;}
   .sens-actions .btn-small{white-space:nowrap;}
+  /* Yes / No switch: both answers are always visible, the current one is
+     filled in. Used wherever a flag is set (Sensitive customer on Accounts
+     and in the invoice drawer) so nobody has to guess that a lone "No"
+     button is a drop-down. */
+  .yn{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#fff;flex-shrink:0;}
+  .yn button{font:inherit;font-size:12.5px;font-weight:600;padding:7px 16px;border:0;background:#fff;color:var(--slate);cursor:pointer;line-height:1.2;}
+  .yn button+button{border-left:1px solid var(--line);}
+  .yn button:hover{background:#F4F6F5;}
+  .yn button.on,.yn button.on:hover{background:var(--ink);color:#fff;}
+  .yn.purple button.on,.yn.purple button.on:hover{background:#5B2A86;}
+  .yn-scope{display:inline-flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;}
+  .yn-scope button{font:inherit;font-size:11px;font-weight:600;padding:4px 9px;border-radius:999px;border:1px solid var(--line);background:#fff;color:var(--slate);cursor:pointer;}
+  .yn-scope button.on{background:#F5EFFB;border-color:#5B2A86;color:#5B2A86;}
+  /* Any select styled like the search box keeps a visible chevron, so a
+     closed drop-down never looks like a plain button. */
+  select.search{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%235B6B73' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 9px center;padding-right:26px !important;}
   .credit-row td{color:#2B4C7E;}
   table.bd-table th.amt,table.bd-table td.amt{text-align:right;white-space:nowrap;}
   table.bd-table td.amt{font-family:var(--font-mono);font-size:12px;}
@@ -1637,6 +1653,16 @@
         </div>
       </div>
       <div class="hint" id="stmt-to-note"></div>
+    </div>
+    <div class="drawer-section">
+      <h4>Documents</h4>
+      <div id="stmt-doc-checks"></div>
+      <input type="file" id="stmt-upload-file" multiple style="display:none;" onchange="stmtUploadDocuments()">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:6px;">
+        <button type="button" class="btn-small" id="stmt-upload-btn" onclick="document.getElementById('stmt-upload-file').value='';document.getElementById('stmt-upload-file').click();">&#8679; Upload documents</button>
+        <span class="hint" style="margin:0;">to <select id="stmt-upload-target" class="sort" style="padding:4px 7px;font-size:11.5px;"></select></span>
+        <span class="hint" id="stmt-upload-note" style="margin:0;"></span>
+      </div>
     </div>
     <div class="drawer-section">
       <h4>Subject line</h4>
@@ -4886,15 +4912,29 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
     if (currentDetailId === inv.id) openDetail(inv.id);
     showToast(on ? (inv.name + ' marked Sensitive' + (scope === 'customer' ? ' - ' + targets.length + ' invoice' + (targets.length === 1 ? '' : 's') : '') + '. Automated follow-ups will skip ' + (scope === 'customer' ? 'this customer' : 'this invoice') + '.') : 'Sensitive flag cleared for ' + inv.name + '.');
   }
+  // Yes / No switch with both answers visible; the current one is filled.
+  function ynToggleHTML(on, onYes, onNo, opts){
+    opts = opts || {};
+    return '<div class="yn' + (opts.cls ? ' ' + opts.cls : '') + '" role="group" aria-label="' + hEsc(opts.label || 'Yes or no') + '">' +
+      '<button type="button" class="' + (on ? '' : 'on') + '" aria-pressed="' + (on ? 'false' : 'true') + '" onclick="' + hEsc(onNo) + '">No</button>' +
+      '<button type="button" class="' + (on ? 'on' : '') + '" aria-pressed="' + (on ? 'true' : 'false') + '" onclick="' + hEsc(onYes) + '">Yes</button></div>';
+  }
   function sensitiveControlsHTML(inv){
     if (!claimsOps()) return '';
     const id = JSON.stringify(inv.id);
-    if (isSensitive(inv)) {
-      return '<div class="sens-box on"><div><b>Sensitive customer</b> <span class="sens-sub">' + (inv.sensitiveScope === 'customer' ? 'every invoice for this customer' : 'this invoice only') + (inv.sensitiveBy ? ' &middot; marked by ' + hEsc(inv.sensitiveBy) : '') + '</span><div class="sens-sub">Automated follow-ups are paused. Manual sends still work, with a reminder.</div></div>' +
-        '<div class="sens-actions"><button type="button" class="btn-small" onclick="setSensitive(' + id + ', false, \'' + (inv.sensitiveScope === 'customer' ? 'customer' : 'invoice') + '\')">Clear flag</button></div></div>';
-    }
-    return '<div class="sens-box"><div><b>Sensitive customer?</b><div class="sens-sub">Flag accounts that need a personal touch: automated follow-ups stop, the badge shows everywhere.</div></div>' +
-      '<div class="sens-actions"><button type="button" class="btn-small" onclick="setSensitive(' + id + ', true, \'customer\')">All invoices for ' + hEsc(inv.name) + '</button><button type="button" class="btn-small" onclick="setSensitive(' + id + ', true, \'invoice\')">Just this invoice</button></div></div>';
+    const on = isSensitive(inv);
+    const scope = on ? (inv.sensitiveScope === 'customer' ? 'customer' : 'invoice') : 'customer';
+    const clearScope = on ? scope : 'customer';
+    const scopeBtn = function(val, text){
+      return '<button type="button" class="' + (scope === val ? 'on' : '') + '" title="' + (on ? 'Switch the flag to ' : 'Set Yes for ') + hEsc(text.toLowerCase()) + '" onclick="setSensitive(' + id + ', true, \'' + val + '\')">' + hEsc(text) + '</button>';
+    };
+    return '<div class="sens-box' + (on ? ' on' : '') + '"><div><b>Sensitive customer</b>' +
+      (on ? ' <span class="sens-sub">' + (scope === 'customer' ? 'every invoice for this customer' : 'this invoice only') + (inv.sensitiveBy ? ' &middot; marked by ' + hEsc(inv.sensitiveBy) : '') + '</span><div class="sens-sub">Automated follow-ups are paused. Manual sends still work, with a reminder.</div>'
+          : '<div class="sens-sub">Yes pauses automated follow-ups and shows the badge everywhere. It covers every invoice for ' + hEsc(inv.name) + ' unless you pick <i>This invoice only</i>.</div>') +
+      '</div><div class="sens-actions">' +
+      ynToggleHTML(on, 'setSensitive(' + id + ', true, \'' + scope + '\')', 'setSensitive(' + id + ', false, \'' + clearScope + '\')', { cls: 'purple', label: 'Sensitive customer' }) +
+      '<div class="yn-scope">' + scopeBtn('customer', 'Every invoice for ' + inv.name) + scopeBtn('invoice', 'This invoice only') + '</div>' +
+      '</div></div>';
   }
   function dncBadgeHTML(inv){ return isDoNotContact(inv) ? '<span class="badge dnc" title="' + dncLabel() + '">' + (claimsOps() ? 'SENT TO LEGAL &middot; DO NOT CONTACT' : 'DO NOT CONTACT &middot; COLLECTIONS AGENCY') + '</span>' : ''; }
   // Every escalation flag an invoice carries, as one consistent set of pills:
@@ -7358,8 +7398,9 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
       const box = document.getElementById('acct-panel-sensitive'); if (!box) return;
       if (!claimsOps()) { box.innerHTML = ''; return; }
       const on = g.invoices.some(isSensitive); const first = g.invoices[0];
-      box.innerHTML = '<label class="acct-sens"><span><b>Sensitive customer</b><span class="acct-sens-sub">' + (on ? 'Automated follow-ups are paused for ' + hEsc(g.name) + '.' : 'Set Yes to pause automated follow-ups for every invoice of ' + hEsc(g.name) + '.') + '</span></span>' +
-        '<select class="search" style="padding:7px 9px;width:auto;" onchange="setSensitive(' + JSON.stringify(first ? first.id : null) + ', this.value === \'1\', \'customer\'); renderAccountPanel();"><option value=""' + (on ? '' : ' selected') + '>No</option><option value="1"' + (on ? ' selected' : '') + '>Yes</option></select></label>';
+      const fid = JSON.stringify(first ? first.id : null);
+      box.innerHTML = '<div class="acct-sens"><span><b>Sensitive customer</b><span class="acct-sens-sub">' + (on ? 'Automated follow-ups are paused for every invoice of ' + hEsc(g.name) + '. Manual sends still work, with a reminder.' : 'Yes pauses automated follow-ups for every invoice of ' + hEsc(g.name) + '; the badge shows on every tab.') + '</span></span>' +
+        ynToggleHTML(on, 'setSensitive(' + fid + ', true, \'customer\').then(renderAccountPanel);', 'setSensitive(' + fid + ', false, \'customer\').then(renderAccountPanel);', { cls: 'purple', label: 'Sensitive customer' }) + '</div>';
     })();
     const rows = g.invoices.slice().sort(function(a, b){ return String(b.invoiceDate || '').localeCompare(String(a.invoiceDate || '')); });
     document.getElementById('acct-inv-table').innerHTML =
@@ -7608,6 +7649,7 @@ Hard rules - these override everything above:
     document.getElementById('stmt-text').value = '';
     document.getElementById('stmt-err').style.display = 'none';
     document.getElementById('stmt-attach-note').textContent = saved ? 'Attaching the saved statement: ' + saved.fileName : 'A fresh Account Statement PDF for these ' + invoices.length + ' invoice' + (invoices.length === 1 ? '' : 's') + ' will be built and attached when you send.';
+    renderStmtDocs(true);
     const sigWrap = document.getElementById('stmt-sig-preview'); const sigBody = document.getElementById('stmt-sig-text');
     if(state.currentUser && signatureCache){ sigBody.textContent = signatureCache; sigWrap.style.display = ''; } else { sigWrap.style.display = 'none'; if(state.currentUser) renderSignaturePreview().then(function(){ if(signatureCache){ sigBody.textContent = signatureCache; sigWrap.style.display = ''; } }); }
     document.getElementById('overlay-statement').classList.add('open');
@@ -7658,6 +7700,87 @@ Hard rules - these override everything above:
       err.innerHTML = '<b>The AI couldn’t rewrite this draft right now.</b> Your draft is unchanged. ' + hEsc((e && e.message) || ''); err.style.display = 'block';
     }finally{ btn.disabled = false; btn.textContent = 'Rewrite'; sendBtn.disabled = false; box.readOnly = false; status.style.display = 'none'; }
   }
+  // Documents on the statement email: the statement PDF always goes; the IES
+  // invoice PDFs and any document stored on the invoices are ticked to ride
+  // along, and files can be uploaded here (same storage as the drawer).
+  function stmtAllDocs(){
+    const ctx = stmtDraftCtx; if(!ctx) return [];
+    const out = [];
+    ctx.invoices.forEach(function(inv){ (inv.documents || []).forEach(function(d){ out.push({ inv: inv, doc: d }); }); });
+    return out;
+  }
+  function renderStmtDocs(reset){
+    const box = document.getElementById('stmt-doc-checks'); const ctx = stmtDraftCtx;
+    if(!box || !ctx) return;
+    const checked = {};
+    if(!reset) box.querySelectorAll('input[type=checkbox]').forEach(function(c){ checked[c.value] = c.checked; });
+    const n = ctx.invoices.length;
+    const iesCount = ctx.invoices.filter(hasIesPdf).length;
+    const rows = [];
+    rows.push('<div class="doc-check"><input type="checkbox" id="stmt-chk-statement" checked disabled><label for="stmt-chk-statement">Account Statement PDF <span style="color:var(--slate-soft);">(' + (ctx.savedName ? hEsc(ctx.savedName) : n + ' invoice' + (n === 1 ? '' : 's') + ', built when you send') + ')</span></label>' +
+      (ctx.statementId ? '<button type="button" class="btn-small" style="margin-left:auto;" onclick="viewSavedStatement(' + JSON.stringify(String(ctx.statementId)) + ')">View</button>' : '') + '</div>');
+    if(iesCount) rows.push('<div class="doc-check"><input type="checkbox" id="stmt-chk-ies" value="ies-pdf" ' + (checked['ies-pdf'] === false ? '' : 'checked') + '><label for="stmt-chk-ies">Invoice PDFs from IES <span style="color:var(--slate-soft);">(' + Math.min(iesCount, 10) + ' of ' + iesCount + (iesCount > 10 ? ', the ten largest balances' : '') + ', fetched when you send)</span></label></div>');
+    const docs = stmtAllDocs();
+    docs.forEach(function(x){
+      const d = x.doc; const key = String(d.id); const invLbl = x.inv.invoiceNumber || ('#' + x.inv.id);
+      rows.push('<div class="doc-check"><input type="checkbox" id="stmt-chk-' + hEsc(key) + '" value="' + hEsc(key) + '" ' + (checked[key] === false ? '' : 'checked') + '>' +
+        '<label for="stmt-chk-' + hEsc(key) + '">' + hEsc(d.label || d.name) + (d.label && d.label !== d.name ? ' <span style="color:var(--slate-soft);">(' + hEsc(d.name) + ')</span>' : '') + ' <span style="color:var(--slate-soft);">&middot; ' + hEsc(invLbl) + '</span></label>' +
+        '<span style="margin-left:auto;display:inline-flex;gap:4px;"><button type="button" class="btn-small" onclick="previewDocument(' + JSON.stringify(String(d.id)) + ', ' + JSON.stringify(x.inv.id) + ')">Preview</button><button type="button" class="btn-small" onclick="downloadDoc(' + JSON.stringify(String(d.id)) + ', ' + JSON.stringify(x.inv.id) + ')">' + (d.remote ? 'Open' : 'Download') + '</button></span></div>');
+    });
+    if(!docs.length) rows.push('<div class="hint" style="margin:4px 0;">No other documents on these invoices yet. Upload one to send it with this statement.</div>');
+    box.innerHTML = rows.join('');
+    const tgt = document.getElementById('stmt-upload-target');
+    if(tgt && (reset || !tgt.options.length)){
+      tgt.innerHTML = ctx.invoices.map(function(inv){ return '<option value="' + hEsc(String(inv.id)) + '">' + hEsc(inv.invoiceNumber || ('#' + inv.id)) + (inv.name && ctx.invoices.length > 1 && acctKey(inv.name) !== ctx.g.key ? ' · ' + hEsc(inv.name) : '') + '</option>'; }).join('');
+    }
+    const note = document.getElementById('stmt-upload-note'); if(note && reset) note.textContent = '';
+  }
+  function stmtAttachIesTicked(){ const c = document.getElementById('stmt-chk-ies'); return c ? !!c.checked : true; }
+  function stmtSelectedDocIds(){
+    const box = document.getElementById('stmt-doc-checks'); if(!box) return [];
+    return Array.from(box.querySelectorAll('input[type=checkbox]:checked')).map(function(c){ return c.value; }).filter(function(v){ return /^[0-9]+$/.test(v); });
+  }
+  function stmtUploadDocuments(){
+    const ctx = stmtDraftCtx; if(!ctx) return;
+    const fileEl = document.getElementById('stmt-upload-file');
+    const files = fileEl && fileEl.files ? Array.from(fileEl.files) : [];
+    if(!files.length) return;
+    const tgt = document.getElementById('stmt-upload-target');
+    const inv = findInv(tgt && tgt.value ? tgt.value : ctx.invoices[0].id) || ctx.invoices[0];
+    const btn = document.getElementById('stmt-upload-btn'); const note = document.getElementById('stmt-upload-note');
+    if(btn){ btn.disabled = true; btn.textContent = 'Uploading…'; }
+    const total = files.length; let done = 0, failed = 0;
+    const tooBig = files.filter(function(f){ return f.size > 25 * 1024 * 1024; });
+    const queue = files.filter(function(f){ return f.size <= 25 * 1024 * 1024; });
+    failed += tooBig.length;
+    const progress = function(){ if(note) note.textContent = 'Uploading ' + Math.min(total, done + failed + 1) + ' of ' + total + '…' + (done ? ' (' + done + ' done)' : ''); };
+    const finish = function(){
+      if(btn){ btn.disabled = false; btn.innerHTML = '&#8679; Upload documents'; }
+      if(note) note.textContent = (done ? done + ' document' + (done === 1 ? '' : 's') + ' uploaded to ' + (inv.invoiceNumber || ('#' + inv.id)) + ' and ticked.' : '') + (failed ? ' ' + failed + ' failed' + (tooBig.length ? ' (files must be 25 MB or smaller)' : '') + '.' : '');
+      renderStmtDocs(false);
+      if(currentDetailId === inv.id) renderDetailDocs(inv);
+      try { fileEl.value = ''; } catch(e) {}
+    };
+    const uploadOne = function(file){
+      const fd = new FormData();
+      fd.append('file', file); fd.append('accountId', inv.id); fd.append('kind', 'Other'); fd.append('label', file.name.replace(/\.[a-z0-9]+$/i, ''));
+      return fetch('/api/documents/upload', { method: 'POST', credentials: 'same-origin', body: fd })
+        .then(function(r){ return r.json(); })
+        .then(function(res){
+          if(res && res.ok && res.document){
+            inv.documents = inv.documents || [];
+            inv.documents.push(Object.assign({ remote: !res.demo }, res.document));
+            addActivity(inv, (res.document.label || res.document.name) + ' uploaded.', 'manual', 'skip');
+            saveState(); done++; renderStmtDocs(false);
+          } else failed++;
+        })
+        .catch(function(){ failed++; })
+        .then(function(){ progress(); });
+    };
+    const pump = function(){ if(!queue.length) return Promise.resolve(); const file = queue.shift(); return uploadOne(file).then(pump); };
+    progress();
+    Promise.all([pump(), pump(), pump()]).then(finish, finish);
+  }
   function stmtToList(){ return String(document.getElementById('stmt-to').value || '').split(/[,;]/).map(function(a){ return a.trim(); }).filter(function(a){ return a && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(a); }); }
   // Demo workspaces: record the statement send on every invoice locally, with
   // the same "Accounts tab" marking the server writes for real companies.
@@ -7695,7 +7818,7 @@ Hard rules - these override everything above:
         if(acctPanelKey){ loadAccountStatements(ctx.g.name); renderAccountPanel(); document.getElementById('overlay-account').classList.add('open'); }
         return;
       }
-      const payload = { customerName: ctx.g.name, accountIds: ctx.invoices.map(function(i){ return i.id; }), to: to.join(', '), cc: document.getElementById('stmt-cc').value || '', subject: subject, body: body, localDate: localDay(), recipient: 'contact' };
+      const payload = { customerName: ctx.g.name, accountIds: ctx.invoices.map(function(i){ return i.id; }), to: to.join(', '), cc: document.getElementById('stmt-cc').value || '', subject: subject, body: body, localDate: localDay(), recipient: 'contact', documentIds: stmtSelectedDocIds(), attachInvoicePdf: stmtAttachIesTicked() };
       if(ctx.statementId) payload.statementId = ctx.statementId; else { payload.pdfBase64 = pdf.base64; payload.fileName = pdf.fileName; }
       const r = await fetch('/api/accounts/send-statement', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
       const d = await r.json();
@@ -7708,7 +7831,8 @@ Hard rules - these override everything above:
       ctx.invoices.forEach(function(inv){ recordStatementSendLocal(inv, body, subject, n, d.to || to.join(', ')); historyInvalidate(inv.id); });
       saveState(); quietRender(renderAll);
       stmtDraftCtx = null; document.getElementById('overlay-statement').classList.remove('open');
-      showToast('Account Statement sent to ' + (d.to || to.join(', ')) + ' for ' + ctx.g.name + (d.threaded ? ' as a reply on the existing thread' : '') + ' — logged on ' + n + ' invoice' + (n === 1 ? '' : 's'));
+      const attN = Array.isArray(d.attached) ? d.attached.length : 0;
+      showToast('Account Statement sent to ' + (d.to || to.join(', ')) + ' for ' + ctx.g.name + (d.threaded ? ' as a reply on the existing thread' : '') + (attN ? ' with ' + attN + ' attachment' + (attN === 1 ? '' : 's') : '') + ' — logged on ' + n + ' invoice' + (n === 1 ? '' : 's') + (d.skipped && d.skipped.length ? '. Left off (too large): ' + d.skipped.join(', ') : ''));
       loadRealAccounts();
       if(acctPanelKey){ loadAccountStatements(ctx.g.name); renderAccountPanel(); document.getElementById('overlay-account').classList.add('open'); }
     }catch(e){ err.textContent = 'The statement could not be sent: ' + ((e && e.message) || e); err.style.display = 'block'; }
@@ -9088,8 +9212,8 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
     `).join('')}</div>`;
   }
 
-  function downloadDoc(docId){
-    const inv = findInv(currentDetailId);
+  function downloadDoc(docId, invId){
+    const inv = findInv(invId != null ? invId : currentDetailId);
     const doc = inv && inv.documents.find(function(x){ return String(x.id) === String(docId); });
     if(!doc) return;
     if(!doc.remote){
@@ -9194,10 +9318,10 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
     return `<div class="doc-preview-meta">${doc.name}</div><div class="doc-preview-textblock"><p>Preview not available for this document type in the demo &mdash; contents would render here from the actual file stored in your CRM.</p></div>`;
   }
 
-  function previewDocument(docId){
-    const inv = findInv(currentDetailId);
+  function previewDocument(docId, invId){
+    const inv = findInv(invId != null ? invId : currentDetailId);
     if(!inv) return;
-    const doc = inv.documents.find(d => d.id === docId);
+    const doc = inv.documents.find(d => String(d.id) === String(docId));
     if(!doc) return;
     previewingDocId = docId;
     document.getElementById('preview-title').textContent = doc.name;
