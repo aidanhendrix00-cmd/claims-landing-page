@@ -4855,7 +4855,9 @@ return qboCustomField(inv, /\bp\.?\s?o\.?\b|purchase\s*order/i) || (inv.PONumber
 }
 function qboUnitNumber(inv) {
 const cf = qboCustomField(inv, /\bunit\b|\bapt\b|apartment|\bsuite\b|\bbldg\b|building/i);
-if (cf) return cf.slice(0, 80);
+// Revolve types "1335: Trash" (unit, then the service) into the field: keep
+// the unit itself.
+if (cf) { const m = cf.match(/^\s*(?:unit|apt\.?|#)?\s*#?\s*([A-Za-z0-9][A-Za-z0-9\-\/]{0,11})\s*(?::|$|\s-)/i); return (m ? m[1] : cf).slice(0, 80); }
 const hay = [inv.CustomerMemo && inv.CustomerMemo.value].concat(qboInvoiceLines(inv).map(function (l) { return l.description; })).filter(Boolean).join(' \n ');
 const m = hay.match(/\b(?:unit|apt\.?|apartment|suite|ste\.?)\s*#?\s*([A-Za-z0-9][A-Za-z0-9\-\/]{0,11})\b/i);
 return m ? m[1] : null;
