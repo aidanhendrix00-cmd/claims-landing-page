@@ -3591,6 +3591,8 @@ async function loadRealAccountsNow(){
           // Top-level QuickBooks customer when this one is a sub-customer / job
           // (null for a top-level customer): the Accounts tab rolls up by it.
           qboParent: a.qboParent || null,
+          // IES / QuickBooks id (qbo-<file>-<Id>) so the drawer can offer the IES invoice PDF.
+          externalId: a.externalId || null,
           meta: a.meta || CATEGORY_LABELS[catKey],
           contact: a.contact || contactLabel,
           payer: payerKey,
