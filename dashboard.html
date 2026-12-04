@@ -4293,8 +4293,13 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
       // Link to this customer's own invoice (open first, else the latest), so
       // the drawer shows their payments and credits - never a sibling's invoice.
       const byDate = function(a, b){ return String(b.invoiceDate || '').localeCompare(String(a.invoiceDate || '')); };
-      const firstId = (ownOpen.slice().sort(byDate)[0] || own.slice().sort(byDate)[0] || {}).id || null;
-      return Object.assign({}, u, { group: g, openBal: ownBal, ownCount: own.length, ownOpenCount: ownOpen.length, rollupBal: rollupBal, rollupOpenCount: g ? g.openCount : 0, covers: covers, badDebt: bd.length, writtenOff: written, firstId: firstId, panelKey: g ? g.key : null, age: u.date ? hDaysSince(u.date) : null });
+      let firstId = (ownOpen.slice().sort(byDate)[0] || own.slice().sort(byDate)[0] || {}).id || null;
+      // Guard: the link must open THIS customer's invoice. If it ever resolves
+      // to another customer's (a sibling under the same parent), drop it and
+      // fall back to the account panel rather than show someone else's page.
+      const linkInv = firstId ? findInv(firstId) : null;
+      if (linkInv && acctKey(linkInv.customerName || linkInv.name) !== ownKey) firstId = null;
+      return Object.assign({}, u, { group: g, openBal: ownBal, ownCount: own.length, ownOpenCount: ownOpen.length, rollupBal: rollupBal, rollupOpenCount: g ? g.openCount : 0, covers: covers, badDebt: bd.length, writtenOff: written, firstId: firstId, panelKey: g ? g.key : keyOf(u), age: u.date ? hDaysSince(u.date) : null });
     });
     // "Could clear" is allocated across a customer's credits oldest-first, so
     // two payments on one $36K balance show $36K and $0 (remainder), not $36K
@@ -4366,7 +4371,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
           (r.openBal <= 0.005 && r.rollupBal > 0.005 ? '<span class="badge" style="background:#EEF1F4;color:#4A5561;border-color:#D9DEE3;" title="This customer has no open invoices of its own; the open balance is on other customers under ' + hEsc(r.parentName || '') + '. In QuickBooks, change the payment\'s customer to the parent to apply it to those invoices.">NOTHING OPEN HERE</span>' : '') +
           (r.age !== null && r.age > 90 ? '<span class="badge stale">' + r.age + 'D UNAPPLIED</span>' : '');
         return '<tr>' +
-          '<td>' + (r.firstId ? acctLink(r.firstId, r.customerName) : (r.panelKey ? '<a class="acct-link" href="#" onclick="openAccountPanel(' + JSON.stringify(r.panelKey).replace(/"/g, '&quot;') + ');return false;" title="No invoices of its own in clAIms - opens the ' + hEsc(r.parentName || '') + ' account">' + hEsc(r.customerName) + '</a>' : '<span title="No invoices for this customer in clAIms (none synced from the IES file), so there is nothing to open">' + hEsc(r.customerName) + '</span><div style="font-size:11px;color:var(--slate-soft);">no invoices in clAIms</div>')) + (r.parentName ? '<div style="font-size:11px;color:var(--slate-soft);">under ' + hEsc(r.parentName) + '</div>' : '') + '</td>' +
+          '<td>' + (r.firstId ? acctLink(r.firstId, r.customerName) : '<a class="acct-link" href="#" onclick="event.preventDefault();event.stopPropagation();openAccountPanel(' + JSON.stringify(r.panelKey).replace(/"/g, '&quot;') + ')" title="' + (r.group ? 'No invoices of its own in clAIms - opens the ' + hEsc(r.parentName || r.customerName) + ' account' : 'No invoices for this customer in clAIms, so nothing is due - opens the account with its credits') + '">' + hEsc(r.customerName) + '</a>' + (r.group ? '' : '<div style="font-size:11px;color:var(--slate-soft);">no invoices · nothing due</div>')) + (r.parentName ? '<div style="font-size:11px;color:var(--slate-soft);">under ' + hEsc(r.parentName) + '</div>' : '') + '</td>' +
           '<td>' + hEsc(r.file || '—') + '</td>' +
           (bizHidden() ? '' : '<td>' + hEsc(r.departmentLabel || (r.group ? acctBizLabel(r.group) : '') || '—') + '</td>') +
           '<td>' + creditKindLabel(r) + '</td>' +
@@ -4374,7 +4379,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
           '<td style="white-space:nowrap;">' + (r.date ? fmtDate(r.date) : '—') + '</td>' +
           '<td>' + (r.age === null ? '—' : r.age + 'd') + '</td>' +
           '<td class="amt">' + money2(r.amount) + (r.totalAmount && Number(r.totalAmount) > Number(r.amount) + 0.005 ? '<span class="paid-sub">of ' + money2(r.totalAmount) + ' total</span>' : '') + '</td>' +
-          '<td class="amt">' + money2(r.openBal) + '<span class="paid-sub">' + (r.ownCount ? r.ownOpenCount + ' open invoice' + (r.ownOpenCount === 1 ? '' : 's') : 'no invoices in clAIms') + '</span>' + (r.parentName && r.group && Math.abs(r.rollupBal - r.openBal) > 0.005 ? '<span class="paid-sub" title="Open balance across every customer under ' + hEsc(r.parentName) + ', the way the IES A/R aging nets this credit">' + hEsc(r.parentName) + ' roll-up ' + money2(r.rollupBal) + ' · ' + r.rollupOpenCount + ' open</span>' : '') + '</td>' +
+          '<td class="amt">' + money2(r.openBal) + '<span class="paid-sub">' + (r.ownCount ? r.ownOpenCount + ' open invoice' + (r.ownOpenCount === 1 ? '' : 's') : 'nothing due') + '</span>' + (r.parentName && r.group && Math.abs(r.rollupBal - r.openBal) > 0.005 ? '<span class="paid-sub" title="Open balance across every customer under ' + hEsc(r.parentName) + ', the way the IES A/R aging nets this credit">' + hEsc(r.parentName) + ' roll-up ' + money2(r.rollupBal) + ' · ' + r.rollupOpenCount + ' open</span>' : '') + '</td>' +
           '<td class="amt">' + (r.covers > 0.005 ? '<b>' + money2(r.covers) + '</b>' + (r.openBal <= 0.005 ? '<span class="paid-sub" title="Nothing open on this customer itself; this would clear invoices on other customers under ' + hEsc(r.parentName || '') + '">via roll-up</span>' : '') : '—') + '</td>' +
           '<td style="white-space:nowrap;">' + flags + '</td>' +
         '</tr>';
