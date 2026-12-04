@@ -4275,21 +4275,33 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
     // one sub-customer is seen against its siblings' invoices.
     const keyOf = function(u){ return acctKey(acctRollup() ? (u.parentName || u.customerName) : u.customerName); };
     const inScope = function(u){ const g = groups[keyOf(u)]; if (!g || !g.invoices.length) return creditInScope(u); return g.invoices.some(passesFilters); };
+    const ownIdx = {}; (state.invoices || []).forEach(function(i){ const k = acctKey(i.customerName || i.name); if (k) (ownIdx[k] = ownIdx[k] || []).push(i); });
     const out = (state.unapplied || []).filter(inScope).map(function(u){
       const g = groups[keyOf(u)] || null;
-      const openBal = g ? g.openTotal : 0;
-      const covers = Math.min(Number(u.amount || 0), openBal);
+      // Roll-up open balance (the QuickBooks customer the aging nets this
+      // credit against) vs. this customer's own open invoices. A payment on
+      // sub-customer "IG 001" under "Mae Klinger" counts against Mae's whole
+      // roll-up on the aging, but IG 001 itself may have nothing open.
+      const rollupBal = g ? g.openTotal : 0;
+      const ownKey = acctKey(u.customerName);
+      const own = (ownKey && ownIdx[ownKey]) || [];
+      const ownOpen = own.filter(function(i){ return i.jobStatus !== 'paid'; });
+      const ownBal = ownOpen.reduce(function(a, i){ return a + invBalance(i); }, 0);
+      const covers = Math.min(Number(u.amount || 0), rollupBal);
       const bd = g ? g.invoices.filter(isBadDebt) : [];
       const written = bd.reduce(function(a, i){ return a + Number(i.amount || 0); }, 0);
-      const firstId = g ? ((g.invoices.filter(function(i){ return i.jobStatus !== 'paid'; })[0] || g.invoices[0] || {}).id) : null;
-      return Object.assign({}, u, { group: g, openBal: openBal, covers: covers, badDebt: bd.length, writtenOff: written, firstId: firstId, age: u.date ? hDaysSince(u.date) : null });
+      // Link to this customer's own invoice (open first, else the latest), so
+      // the drawer shows their payments and credits - never a sibling's invoice.
+      const byDate = function(a, b){ return String(b.invoiceDate || '').localeCompare(String(a.invoiceDate || '')); };
+      const firstId = (ownOpen.slice().sort(byDate)[0] || own.slice().sort(byDate)[0] || {}).id || null;
+      return Object.assign({}, u, { group: g, openBal: ownBal, ownCount: own.length, ownOpenCount: ownOpen.length, rollupBal: rollupBal, rollupOpenCount: g ? g.openCount : 0, covers: covers, badDebt: bd.length, writtenOff: written, firstId: firstId, panelKey: g ? g.key : null, age: u.date ? hDaysSince(u.date) : null });
     });
     // "Could clear" is allocated across a customer's credits oldest-first, so
     // two payments on one $36K balance show $36K and $0 (remainder), not $36K
     // twice. The rows then add up to the per-customer total in the summary.
     const left = {};
     out.slice().sort(function(a, b){ return String(a.date || '').localeCompare(String(b.date || '')); }).forEach(function(r){
-      const k = keyOf(r); if (!(k in left)) left[k] = Number(r.openBal || 0);
+      const k = keyOf(r); if (!(k in left)) left[k] = Number(r.rollupBal || 0);
       r.covers = Math.max(0, Math.min(Number(r.amount || 0), left[k])); left[k] -= r.covers;
     });
     return out;
@@ -4300,7 +4312,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
     const pays = rows.filter(function(r){ return r.kind === 'payment'; }), cms = rows.filter(function(r){ return r.kind !== 'payment' && r.kind !== 'journal'; });
     const payT = pays.reduce(function(a, r){ return a + Number(r.amount || 0); }, 0), cmT = cms.reduce(function(a, r){ return a + Number(r.amount || 0); }, 0);
     // "Covers" is per customer, not per item: two credits on one $500 balance clear $500, not $1,000.
-    const byCust = {}; rows.forEach(function(r){ const k = acctKey(acctRollup() ? (r.parentName || r.customerName) : r.customerName); const c = byCust[k] || (byCust[k] = { amt: 0, open: r.openBal, bad: r.writtenOff }); c.amt += Number(r.amount || 0); });
+    const byCust = {}; rows.forEach(function(r){ const k = acctKey(acctRollup() ? (r.parentName || r.customerName) : r.customerName); const c = byCust[k] || (byCust[k] = { amt: 0, open: r.rollupBal, bad: r.writtenOff }); c.amt += Number(r.amount || 0); });
     let coverable = 0, noOpen = 0, noOpenCust = 0, onBad = 0, onBadCust = 0;
     Object.keys(byCust).forEach(function(k){ const c = byCust[k]; coverable += Math.min(c.amt, c.open); if (c.open <= 0.005) { noOpen += c.amt; noOpenCust++; } if (c.bad > 0) { onBad += c.amt; onBadCust++; } });
     return [
@@ -4344,16 +4356,17 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
     const total = rows.reduce(function(a, r){ return a + Number(r.amount || 0); }, 0);
     if (!rows.length) { listEl.innerHTML = '<div class="empty">' + ((state.unapplied || []).length ? 'Nothing matches those filters.' : 'No unapplied payments or credit memos in QuickBooks right now. This list refreshes every 25 minutes from every connected file.') + '</div>'; return; }
     const pg = pageOf('credits', rows, [q, kind, file, show, sort, state.deptFilter, state.officeFilter].join('|'));
-    const perCust = {}; rows.forEach(function(r){ const k = acctKey(acctRollup() ? (r.parentName || r.customerName) : r.customerName); const c = perCust[k] || (perCust[k] = { amt: 0, open: r.openBal }); c.amt += Number(r.amount || 0); });
+    const perCust = {}; rows.forEach(function(r){ const k = acctKey(acctRollup() ? (r.parentName || r.customerName) : r.customerName); const c = perCust[k] || (perCust[k] = { amt: 0, open: r.rollupBal }); c.amt += Number(r.amount || 0); });
     const clear = Object.keys(perCust).reduce(function(a, k){ return a + Math.min(perCust[k].amt, perCust[k].open); }, 0);
     listEl.innerHTML = '<div class="aging-summary"><span><b>' + rows.length + '</b> item' + (rows.length === 1 ? '' : 's') + ' on <b>' + Object.keys(perCust).length + '</b> customer' + (Object.keys(perCust).length === 1 ? '' : 's') + '</span><span>Total <b>' + money2(total) + '</b></span><span>Payments <b>' + money2(rows.filter(function(r){ return r.kind === 'payment'; }).reduce(function(a, r){ return a + Number(r.amount || 0); }, 0)) + '</b></span><span>Credit memos <b>' + money2(rows.filter(function(r){ return r.kind !== 'payment' && r.kind !== 'journal'; }).reduce(function(a, r){ return a + Number(r.amount || 0); }, 0)) + '</b></span>' + (rows.some(function(r){ return r.kind === 'journal'; }) ? '<span title="Journal entries and other items on the IES A/R aging that are not invoices; negative adds to the customer balance">Other A/R items <b>' + moneySigned(rows.filter(function(r){ return r.kind === 'journal'; }).reduce(function(a, r){ return a + Number(r.amount || 0); }, 0)) + '</b></span>' : '') + '<span>Could clear <b>' + money2(clear) + '</b> of open balances</span></div>' +
       pagerHTML(pg, 'items', 'top') + '<div style="overflow-x:auto;"><table class="log"><thead><tr><th>Customer</th><th>QuickBooks file</th>' + (bizHidden() ? '' : '<th>Business</th>') + '<th>Type</th><th>Reference</th><th>Date</th><th>Age</th><th class="amt">Amount</th><th class="amt">Customer open balance</th><th class="amt">Could clear</th><th>Flags</th></tr></thead><tbody>' +
       pg.rows.map(function(r){
         const flags = (r.badDebt ? '<span class="badge baddebt" title="' + r.badDebt + ' invoice' + (r.badDebt === 1 ? '' : 's') + ' written off, ' + money2(r.writtenOff) + '">BAD DEBT ' + money2(r.writtenOff) + '</span>' : '') +
-          (r.openBal <= 0.005 ? '<span class="badge" style="background:#EEF1F4;color:#4A5561;border-color:#D9DEE3;" title="This customer has no open invoices: likely an overpayment or a refund">NOTHING OPEN</span>' : '') +
+          (r.openBal <= 0.005 && r.rollupBal <= 0.005 ? '<span class="badge" style="background:#EEF1F4;color:#4A5561;border-color:#D9DEE3;" title="' + (r.ownCount ? 'This customer has no open invoices: likely an overpayment or a refund' : 'No invoices for this customer in clAIms: the credit is sitting on the customer with nothing to apply it to') + '">NOTHING OPEN</span>' : '') +
+          (r.openBal <= 0.005 && r.rollupBal > 0.005 ? '<span class="badge" style="background:#EEF1F4;color:#4A5561;border-color:#D9DEE3;" title="This customer has no open invoices of its own; the open balance is on other customers under ' + hEsc(r.parentName || '') + '. In QuickBooks, change the payment\'s customer to the parent to apply it to those invoices.">NOTHING OPEN HERE</span>' : '') +
           (r.age !== null && r.age > 90 ? '<span class="badge stale">' + r.age + 'D UNAPPLIED</span>' : '');
         return '<tr>' +
-          '<td>' + (r.firstId ? acctLink(r.firstId, r.customerName) : hEsc(r.customerName)) + (r.parentName ? '<div style="font-size:11px;color:var(--slate-soft);">under ' + hEsc(r.parentName) + '</div>' : '') + '</td>' +
+          '<td>' + (r.firstId ? acctLink(r.firstId, r.customerName) : (r.panelKey ? '<a class="acct-link" href="#" onclick="openAccountPanel(' + JSON.stringify(r.panelKey).replace(/"/g, '&quot;') + ');return false;" title="No invoices of its own in clAIms - opens the ' + hEsc(r.parentName || '') + ' account">' + hEsc(r.customerName) + '</a>' : '<span title="No invoices for this customer in clAIms (none synced from the IES file), so there is nothing to open">' + hEsc(r.customerName) + '</span><div style="font-size:11px;color:var(--slate-soft);">no invoices in clAIms</div>')) + (r.parentName ? '<div style="font-size:11px;color:var(--slate-soft);">under ' + hEsc(r.parentName) + '</div>' : '') + '</td>' +
           '<td>' + hEsc(r.file || '—') + '</td>' +
           (bizHidden() ? '' : '<td>' + hEsc(r.departmentLabel || (r.group ? acctBizLabel(r.group) : '') || '—') + '</td>') +
           '<td>' + creditKindLabel(r) + '</td>' +
@@ -4361,8 +4374,8 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
           '<td style="white-space:nowrap;">' + (r.date ? fmtDate(r.date) : '—') + '</td>' +
           '<td>' + (r.age === null ? '—' : r.age + 'd') + '</td>' +
           '<td class="amt">' + money2(r.amount) + (r.totalAmount && Number(r.totalAmount) > Number(r.amount) + 0.005 ? '<span class="paid-sub">of ' + money2(r.totalAmount) + ' total</span>' : '') + '</td>' +
-          '<td class="amt">' + money2(r.openBal) + (r.group ? '<span class="paid-sub">' + r.group.openCount + ' open invoice' + (r.group.openCount === 1 ? '' : 's') + '</span>' : '') + '</td>' +
-          '<td class="amt">' + (r.covers > 0.005 ? '<b>' + money2(r.covers) + '</b>' : '—') + '</td>' +
+          '<td class="amt">' + money2(r.openBal) + '<span class="paid-sub">' + (r.ownCount ? r.ownOpenCount + ' open invoice' + (r.ownOpenCount === 1 ? '' : 's') : 'no invoices in clAIms') + '</span>' + (r.parentName && r.group && Math.abs(r.rollupBal - r.openBal) > 0.005 ? '<span class="paid-sub" title="Open balance across every customer under ' + hEsc(r.parentName) + ', the way the IES A/R aging nets this credit">' + hEsc(r.parentName) + ' roll-up ' + money2(r.rollupBal) + ' · ' + r.rollupOpenCount + ' open</span>' : '') + '</td>' +
+          '<td class="amt">' + (r.covers > 0.005 ? '<b>' + money2(r.covers) + '</b>' + (r.openBal <= 0.005 ? '<span class="paid-sub" title="Nothing open on this customer itself; this would clear invoices on other customers under ' + hEsc(r.parentName || '') + '">via roll-up</span>' : '') : '—') + '</td>' +
           '<td style="white-space:nowrap;">' + flags + '</td>' +
         '</tr>';
       }).join('') + '</tbody></table></div>' + pagerHTML(pg, 'items', 'bottom');
