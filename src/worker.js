@@ -2074,7 +2074,7 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   '  function refreshTeam(){ ' +
   '    return fetch("/api/me",{credentials:"same-origin"}).then(function(r){return r.json();}).then(function(d){ if(d&&d.ok){ state.me=d; } }).catch(function(){}).then(loadTeam).then(function(){ renderTeamTab(); }); ' +
   '  } ' +
-  'function renderAccountTab(){ var me=state.me||{}; function setTxt(id,val){ var el=document.getElementById(id); if(el){ el.textContent=val; } } setTxt("acctFullName", me.fullName||(me.email?titleCase(me.email.split("@")[0]):EMDASH)); setTxt("acctEmail", me.email||EMDASH); setTxt("acctCompany", me.companyName||EMDASH); setTxt("acctRoleValue", ROLE_LABEL[state.role]||EMDASH); var joined=document.getElementById("acctJoined"); if(joined){ var jd=me.createdAt?new Date(me.createdAt):null; joined.textContent=(jd&&!isNaN(jd.getTime()))?jd.toLocaleDateString(undefined,{year:"numeric",month:"long",day:"numeric"}):EMDASH; } } function renderBillingTab(){ var r=role(); var allowed=(r==="admin"||r==="manager"); var restricted=document.getElementById("billingRestricted"); if(restricted){ restricted.style.display=allowed?"none":"block"; } var content=document.getElementById("billingContent"); if(content){ content.style.display=allowed?"block":"none"; } if(!allowed){ return; } var me=state.me||{}; var planKey=me.selectedPlan||me.recommendedPlan||state.plan; var plan=PLAN_FEATURES[planKey]||PLAN_FEATURES.growth; var nameEl=document.getElementById("billingPlanName"); if(nameEl){ nameEl.textContent=plan?plan.name:EMDASH; } var list=document.getElementById("planFeatureList"); if(list&&plan){ list.innerHTML=plan.features.map(function(f){ return "<li>"+f+"</li>"; }).join(""); } var addr=document.getElementById("billingAddress"); if(addr){ addr.textContent=me.companyName||EMDASH; } applyBillingRoleUI(r); } function toggleChangePasswordForm(){ var f=document.getElementById("changePasswordForm"); if(!f){ return; } f.style.display=(!f.style.display||f.style.display==="none")?"block":"none"; } function openUpdatePaymentMethod(){ var b=document.getElementById("updatePaymentBtn"); var m=document.getElementById("billingPortalMsg"); if(b){ b.disabled=true; b.textContent="Opening Stripe…"; } if(m){ m.style.display="none"; } fetch("/api/billing-portal",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:"{}"}).then(function(r){return r.json();}).then(function(d){ if(d&&d.ok&&d.url){ window.location.href=d.url; return; } if(b){ b.disabled=false; b.textContent="Update payment method"; } if(m){ m.textContent=(d&&d.error)||"Could not open the billing portal."; m.style.display="block"; } }).catch(function(){ if(b){ b.disabled=false; b.textContent="Update payment method"; } if(m){ m.textContent="Could not open the billing portal."; m.style.display="block"; } }); } function wireChangePassword(){ var btn=document.getElementById("cpSaveBtn"); if(!btn||btn.dataset.wired){ return; } btn.addEventListener("click",function(){ var msg=document.getElementById("cpMsg"); function show(t,ok){ if(msg){ msg.style.display="block"; msg.style.color=ok?"#2E7D32":"#B3261E"; msg.textContent=t; } } var cur=document.getElementById("cpCurrent").value; var nw=document.getElementById("cpNew").value; var cf=document.getElementById("cpConfirm").value; if(!cur||!nw){ show("Please fill in every field.",false); return; } if(nw!==cf){ show("New passwords do not match.",false); return; } btn.disabled=true; fetch("/api/change-password",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({currentPassword:cur,newPassword:nw})}).then(function(r){return r.json();}).then(function(d){ btn.disabled=false; if(d&&d.ok){ show("Password updated.",true); document.getElementById("cpCurrent").value=""; document.getElementById("cpNew").value=""; document.getElementById("cpConfirm").value=""; } else { show((d&&d.error)||"Could not update password.",false); } }).catch(function(){ btn.disabled=false; show("Could not update password.",false); }); }); btn.dataset.wired="1"; } function loadTeam(){ return fetch("/api/team",{credentials:"same-origin"}).then(function(r){return r.json();}).then(function(d){ if(d&&d.ok&&Array.isArray(d.team)){ state.team=d.team.map(function(u){ return { id:u.id, name:u.full_name||titleCase(String(u.email||"teammate").split("@")[0]), email:u.email||"", office:u.office||"", role:u.role||"employee", status:u.status||"active", departments:Array.isArray(u.departments)?u.departments:null, offices:Array.isArray(u.offices)?u.offices:null }; }); } else if(d&&d.error){ teamMsg(d.error,false); } }).catch(function(){ teamMsg("Unable to load your team right now.",false); }); } window.toggleChangePasswordForm=toggleChangePasswordForm; window.openUpdatePaymentMethod=openUpdatePaymentMethod; window.openManageIntegrations=openManageIntegrations; window.closeManageIntegrations=closeManageIntegrations; window.toggleIntegration=toggleIntegration; wireTabs(); wireEditModal(); wireChangePassword(); var lo=document.getElementById("acctLogoutBtn"); if(lo){ lo.addEventListener("click",function(){ lo.disabled=true; fetch("/api/logout",{method:"POST",credentials:"same-origin"}).then(function(){ window.location.href="/"; }).catch(function(){ window.location.href="/"; }); }); } function mbRender(d){var s=document.getElementById("mailboxStatus");var a=document.getElementById("mailboxActions");var n=document.getElementById("mailboxNote");if(!s||!a)return;var avail=(d&&d.available)||{};var mb=d&&d.mailbox;a.innerHTML="";n.textContent=""; if(mb&&mb.status==="connected"){s.textContent="Connected as "+mb.email+". Your emails send from this address.";s.style.color="";var db=document.createElement("button");db.className="btn-outline btn-sm";db.textContent="Disconnect";db.onclick=mbDisconnect;a.appendChild(db); if(mb.canRead){n.textContent="A copy of everything you send is saved in your own Sent folder, and customer replies to your follow-ups are read automatically (every 5 minutes) and logged on the invoice.";} else {var rb=document.createElement("button");rb.className="btn-dark btn-sm";rb.textContent="Reconnect to capture replies";rb.onclick=function(){mbConnect(mb.provider);};a.appendChild(rb);n.textContent="A copy of everything you send is saved in your own Sent folder. Reconnect once to let clAIms read customer replies to your follow-ups, so Response Summary and Last Contact update on their own.";} return;} var ownOnly=!!(state.me&&state.me.requireOwnSender); if(mb){s.textContent=mb.email+" needs to be reconnected."+(ownOnly?" Until then nothing sends from you, and your automated follow-ups are on hold.":"");s.style.color="#8A1C13";}else{s.textContent=ownOnly?"Not connected. Your company sends every email from its own people, so follow-ups (manual and automated) wait until you connect your email.":"Not connected. Emails send from the clAIms address with your name on them.";s.style.color=ownOnly?"#8A1C13":"";} if(avail.google){var g=document.createElement("button");g.className="btn-dark btn-sm";g.textContent="Connect Google";g.onclick=function(){mbConnect("google");};a.appendChild(g);} if(avail.microsoft){var m=document.createElement("button");m.className="btn-dark btn-sm";m.textContent="Connect Outlook / Microsoft 365";m.onclick=function(){mbConnect("microsoft");};a.appendChild(m);} if(!avail.google&&!avail.microsoft){n.textContent="Email connection is not switched on for this site yet.";} else if(!avail.microsoft){n.textContent="Use a Google / Gmail address. Outlook and Microsoft 365 are not switched on for this site yet.";} else if(!avail.google){n.textContent="Use an Outlook / Microsoft 365 address. Google is not switched on for this site yet.";}} function mbConnect(p){window.location.href="/api/mailbox/connect?provider="+encodeURIComponent(p);} function mbDisconnect(){var ownOnly=!!(state.me&&state.me.requireOwnSender);if(!confirm(ownOnly?"Disconnect your email? Your company only sends from its own people, so your follow-ups will pause until you connect an email again.":"Disconnect your email? Follow-ups will go back to sending from the clAIms address."))return;fetch("/api/mailbox/disconnect",{method:"POST",credentials:"same-origin"}).then(function(r){return r.json();}).then(function(){mbLoad();});} function mbLoad(){fetch("/api/mailbox",{credentials:"same-origin"}).then(function(r){return r.json();}).then(mbRender).catch(function(){});} mbLoad(); var mbP=new URLSearchParams(window.location.search).get("mailbox"); if(mbP){setTimeout(function(){var nn=document.getElementById("mailboxNote");if(!nn)return;if(mbP==="connected"){nn.textContent="Your email is connected.";nn.style.color="#1F5346";}else if(mbP==="declined"){nn.textContent="Connection cancelled. Nothing was changed.";}else if(mbP==="token_failed"){nn.textContent="Your email provider accepted the sign-in but the final step failed. Please try again; if it happens twice, email support@claims-collection.net and we will look at the log.";nn.style.color="#8A1C13";}else if(mbP==="no_encryption_key"){nn.textContent="Email connection is not fully set up on this site yet. Please contact support.";nn.style.color="#8A1C13";}else if(mbP==="not_configured"){nn.textContent="That email provider is not switched on for this site yet. Please contact support.";nn.style.color="#8A1C13";}else if(mbP==="expired"){nn.textContent="That sign-in took longer than 10 minutes. Click Connect again.";nn.style.color="#8A1C13";}else if(mbP==="admin_consent"){nn.innerHTML="Your organization only lets an IT administrator approve new apps. Send your admin this link - it opens the Microsoft approval page for clAIms: <a href=\'/api/mailbox/admin-consent?provider=microsoft\'>claims-collection.net/api/mailbox/admin-consent</a>. Once they approve, come back here and click Connect Outlook again.";nn.style.color="#8A1C13";}else if(mbP==="admin_ok"){nn.textContent="clAIms is approved for your organization. Click Connect Outlook / Microsoft 365 to connect your mailbox.";nn.style.color="#1F5346";}else if(mbP==="admin_declined"){nn.textContent="The administrator did not approve clAIms. Nothing was changed.";nn.style.color="#8A1C13";}else{nn.textContent="That did not complete. Please try again.";nn.style.color="#8A1C13";}},800);} fetch("/api/me",{credentials:"same-origin"}).then(function(r){ if(r.status===401){ window.location.replace("/?login=1"); return null; } return r.json(); }).then(function(d){ if(d===null) return null; if(d&&d.ok){ state.me=d; state.role=d.role||"employee"; mbLoad(); if(window.location.hash==="#email"){ var ec=document.getElementById("email"); if(ec){ setTimeout(function(){ ec.scrollIntoView({behavior:"smooth",block:"center"}); },300); } } } return Promise.all([loadTeam(), loadFreq()]); }).catch(function(){ return null; }).then(function(){ try{ renderAccountTab(); renderBillingTab(); renderTeamTab(); renderFrequencyTab(); renderSettingsTab(); }catch(e){ if(window.console&&console.error){ console.error(e); } } var l=document.getElementById("acctLoading"); if(l){ l.style.display="none"; } var p=document.getElementById("acctPanels"); if(p){ p.style.display="block"; } }); ' +
+  'function renderAccountTab(){ var me=state.me||{}; function setTxt(id,val){ var el=document.getElementById(id); if(el){ el.textContent=val; } } setTxt("acctFullName", me.fullName||(me.email?titleCase(me.email.split("@")[0]):EMDASH)); setTxt("acctEmail", me.email||EMDASH); setTxt("acctCompany", me.companyName||EMDASH); setTxt("acctRoleValue", ROLE_LABEL[state.role]||EMDASH); var joined=document.getElementById("acctJoined"); if(joined){ var jd=me.createdAt?new Date(me.createdAt):null; joined.textContent=(jd&&!isNaN(jd.getTime()))?jd.toLocaleDateString(undefined,{year:"numeric",month:"long",day:"numeric"}):EMDASH; } } function renderBillingTab(){ var r=role(); var allowed=(r==="admin"||r==="manager"); var restricted=document.getElementById("billingRestricted"); if(restricted){ restricted.style.display=allowed?"none":"block"; } var content=document.getElementById("billingContent"); if(content){ content.style.display=allowed?"block":"none"; } if(!allowed){ return; } var me=state.me||{}; var planKey=me.selectedPlan||me.recommendedPlan||state.plan; var plan=PLAN_FEATURES[planKey]||PLAN_FEATURES.growth; var nameEl=document.getElementById("billingPlanName"); if(nameEl){ nameEl.textContent=plan?plan.name:EMDASH; } var list=document.getElementById("planFeatureList"); if(list&&plan){ list.innerHTML=plan.features.map(function(f){ return "<li>"+f+"</li>"; }).join(""); } var addr=document.getElementById("billingAddress"); if(addr){ addr.textContent=me.companyName||EMDASH; } applyBillingRoleUI(r); } function toggleChangePasswordForm(){ var f=document.getElementById("changePasswordForm"); if(!f){ return; } f.style.display=(!f.style.display||f.style.display==="none")?"block":"none"; } function openUpdatePaymentMethod(){ var b=document.getElementById("updatePaymentBtn"); var m=document.getElementById("billingPortalMsg"); if(b){ b.disabled=true; b.textContent="Opening Stripe…"; } if(m){ m.style.display="none"; } fetch("/api/billing-portal",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:"{}"}).then(function(r){return r.json();}).then(function(d){ if(d&&d.ok&&d.url){ window.location.href=d.url; return; } if(b){ b.disabled=false; b.textContent="Update payment method"; } if(m){ m.textContent=(d&&d.error)||"Could not open the billing portal."; m.style.display="block"; } }).catch(function(){ if(b){ b.disabled=false; b.textContent="Update payment method"; } if(m){ m.textContent="Could not open the billing portal."; m.style.display="block"; } }); } function wireChangePassword(){ var btn=document.getElementById("cpSaveBtn"); if(!btn||btn.dataset.wired){ return; } btn.addEventListener("click",function(){ var msg=document.getElementById("cpMsg"); function show(t,ok){ if(msg){ msg.style.display="block"; msg.style.color=ok?"#2E7D32":"#B3261E"; msg.textContent=t; } } var cur=document.getElementById("cpCurrent").value; var nw=document.getElementById("cpNew").value; var cf=document.getElementById("cpConfirm").value; if(!cur||!nw){ show("Please fill in every field.",false); return; } if(nw!==cf){ show("New passwords do not match.",false); return; } btn.disabled=true; fetch("/api/change-password",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({currentPassword:cur,newPassword:nw})}).then(function(r){return r.json();}).then(function(d){ btn.disabled=false; if(d&&d.ok){ show("Password updated.",true); document.getElementById("cpCurrent").value=""; document.getElementById("cpNew").value=""; document.getElementById("cpConfirm").value=""; } else { show((d&&d.error)||"Could not update password.",false); } }).catch(function(){ btn.disabled=false; show("Could not update password.",false); }); }); btn.dataset.wired="1"; } function loadTeam(){ return fetch("/api/team",{credentials:"same-origin"}).then(function(r){return r.json();}).then(function(d){ if(d&&d.ok&&Array.isArray(d.team)){ state.team=d.team.map(function(u){ return { id:u.id, name:u.full_name||titleCase(String(u.email||"teammate").split("@")[0]), email:u.email||"", office:u.office||"", role:u.role||"employee", status:u.status||"active", departments:Array.isArray(u.departments)?u.departments:null, offices:Array.isArray(u.offices)?u.offices:null }; }); } else if(d&&d.error){ teamMsg(d.error,false); } }).catch(function(){ teamMsg("Unable to load your team right now.",false); }); } window.toggleChangePasswordForm=toggleChangePasswordForm; window.openUpdatePaymentMethod=openUpdatePaymentMethod; window.openManageIntegrations=openManageIntegrations; window.closeManageIntegrations=closeManageIntegrations; window.toggleIntegration=toggleIntegration; wireTabs(); wireEditModal(); wireChangePassword(); var lo=document.getElementById("acctLogoutBtn"); if(lo){ lo.addEventListener("click",function(){ lo.disabled=true; fetch("/api/logout",{method:"POST",credentials:"same-origin"}).then(function(){ window.location.href="/"; }).catch(function(){ window.location.href="/"; }); }); } function mbRender(d){var s=document.getElementById("mailboxStatus");var a=document.getElementById("mailboxActions");var n=document.getElementById("mailboxNote");if(!s||!a)return;var avail=(d&&d.available)||{};var mb=d&&d.mailbox;a.innerHTML="";n.textContent=""; if(mb&&mb.status==="connected"){s.textContent="Connected as "+mb.email+". Your emails send from this address.";s.style.color="";var db=document.createElement("button");db.className="btn-outline btn-sm";db.textContent="Disconnect";db.onclick=mbDisconnect;a.appendChild(db); if(mb.canRead){n.textContent="A copy of everything you send is saved in your own Sent folder, and customer replies to your follow-ups are read automatically (every 2 minutes) and logged on the invoice.";} else {var rb=document.createElement("button");rb.className="btn-dark btn-sm";rb.textContent="Reconnect to capture replies";rb.onclick=function(){mbConnect(mb.provider);};a.appendChild(rb);n.textContent="A copy of everything you send is saved in your own Sent folder. Reconnect once to let clAIms read customer replies to your follow-ups, so Response Summary and Last Contact update on their own.";} return;} var ownOnly=!!(state.me&&state.me.requireOwnSender); if(mb){s.textContent=mb.email+" needs to be reconnected."+(ownOnly?" Until then nothing sends from you, and your automated follow-ups are on hold.":"");s.style.color="#8A1C13";}else{s.textContent=ownOnly?"Not connected. Your company sends every email from its own people, so follow-ups (manual and automated) wait until you connect your email.":"Not connected. Emails send from the clAIms address with your name on them.";s.style.color=ownOnly?"#8A1C13":"";} if(avail.google){var g=document.createElement("button");g.className="btn-dark btn-sm";g.textContent="Connect Google";g.onclick=function(){mbConnect("google");};a.appendChild(g);} if(avail.microsoft){var m=document.createElement("button");m.className="btn-dark btn-sm";m.textContent="Connect Outlook / Microsoft 365";m.onclick=function(){mbConnect("microsoft");};a.appendChild(m);} if(!avail.google&&!avail.microsoft){n.textContent="Email connection is not switched on for this site yet.";} else if(!avail.microsoft){n.textContent="Use a Google / Gmail address. Outlook and Microsoft 365 are not switched on for this site yet.";} else if(!avail.google){n.textContent="Use an Outlook / Microsoft 365 address. Google is not switched on for this site yet.";}} function mbConnect(p){window.location.href="/api/mailbox/connect?provider="+encodeURIComponent(p);} function mbDisconnect(){var ownOnly=!!(state.me&&state.me.requireOwnSender);if(!confirm(ownOnly?"Disconnect your email? Your company only sends from its own people, so your follow-ups will pause until you connect an email again.":"Disconnect your email? Follow-ups will go back to sending from the clAIms address."))return;fetch("/api/mailbox/disconnect",{method:"POST",credentials:"same-origin"}).then(function(r){return r.json();}).then(function(){mbLoad();});} function mbLoad(){fetch("/api/mailbox",{credentials:"same-origin"}).then(function(r){return r.json();}).then(mbRender).catch(function(){});} mbLoad(); var mbP=new URLSearchParams(window.location.search).get("mailbox"); if(mbP){setTimeout(function(){var nn=document.getElementById("mailboxNote");if(!nn)return;if(mbP==="connected"){nn.textContent="Your email is connected.";nn.style.color="#1F5346";}else if(mbP==="declined"){nn.textContent="Connection cancelled. Nothing was changed.";}else if(mbP==="token_failed"){nn.textContent="Your email provider accepted the sign-in but the final step failed. Please try again; if it happens twice, email support@claims-collection.net and we will look at the log.";nn.style.color="#8A1C13";}else if(mbP==="no_encryption_key"){nn.textContent="Email connection is not fully set up on this site yet. Please contact support.";nn.style.color="#8A1C13";}else if(mbP==="not_configured"){nn.textContent="That email provider is not switched on for this site yet. Please contact support.";nn.style.color="#8A1C13";}else if(mbP==="expired"){nn.textContent="That sign-in took longer than 10 minutes. Click Connect again.";nn.style.color="#8A1C13";}else if(mbP==="admin_consent"){nn.innerHTML="Your organization only lets an IT administrator approve new apps. Send your admin this link - it opens the Microsoft approval page for clAIms: <a href=\'/api/mailbox/admin-consent?provider=microsoft\'>claims-collection.net/api/mailbox/admin-consent</a>. Once they approve, come back here and click Connect Outlook again.";nn.style.color="#8A1C13";}else if(mbP==="admin_ok"){nn.textContent="clAIms is approved for your organization. Click Connect Outlook / Microsoft 365 to connect your mailbox.";nn.style.color="#1F5346";}else if(mbP==="admin_declined"){nn.textContent="The administrator did not approve clAIms. Nothing was changed.";nn.style.color="#8A1C13";}else{nn.textContent="That did not complete. Please try again.";nn.style.color="#8A1C13";}},800);} fetch("/api/me",{credentials:"same-origin"}).then(function(r){ if(r.status===401){ window.location.replace("/?login=1"); return null; } return r.json(); }).then(function(d){ if(d===null) return null; if(d&&d.ok){ state.me=d; state.role=d.role||"employee"; mbLoad(); if(window.location.hash==="#email"){ var ec=document.getElementById("email"); if(ec){ setTimeout(function(){ ec.scrollIntoView({behavior:"smooth",block:"center"}); },300); } } } return Promise.all([loadTeam(), loadFreq()]); }).catch(function(){ return null; }).then(function(){ try{ renderAccountTab(); renderBillingTab(); renderTeamTab(); renderFrequencyTab(); renderSettingsTab(); }catch(e){ if(window.console&&console.error){ console.error(e); } } var l=document.getElementById("acctLoading"); if(l){ l.style.display="none"; } var p=document.getElementById("acctPanels"); if(p){ p.style.display="block"; } }); ' +
   '}); ' +
   '})(); ' +
   '</script> ' +
@@ -5096,7 +5096,9 @@ await qboSaveConfig(env, conn, { import: imp });
 // changes, so the poll is a safety net, not the delivery path - and every
 // poll is a metered read against the app's monthly allowance (10 files
 // polled every minute burned the Builder tier's 500,000 calls by Nov 30).
-const QBO_CDC_POLL_MS = 10 * 60000;
+// Revolve asked for a two-minute safety net on top of the webhooks (about
+// 7,200 CDC calls a day across 10 files - watch the monthly allowance).
+const QBO_CDC_POLL_MS = 2 * 60000;
 async function qboCdcStep(env, conn, opts) {
 opts = opts || {};
 // A change batch too big for one step is worked through across steps.
@@ -5216,7 +5218,7 @@ await qboSaveConfig(env, conn, { sweep: null, sweepAt: new Date().toISOString(),
 // payments with an unapplied amount and credit memos with a balance. Kept in
 // unapplied_credits, replaced wholesale for the company every hour, and shown
 // on the account so the team knows a balance may already be covered.
-const QBO_UNAPPLIED_EVERY_MS = 3600000;
+const QBO_UNAPPLIED_EVERY_MS = 25 * 60000;
 async function qboQueryAll(env, conn, entity, where, maxPages) {
 const out = []; let start = 1;
 for (let i = 0; i < (maxPages || 5); i++) {
@@ -5282,7 +5284,7 @@ await qboSaveConfig(env, conn, { unappliedAt: new Date().toISOString(), unapplie
    3. a tie-out: per top-level customer, the aging total vs what clAIms holds
       (open invoices less credits), plus invoice-level differences. Saved on
       the connection (cfg.tieout) and shown on the Integrations tab. */
-const QBO_AGING_EVERY_MS = 3600000;
+const QBO_AGING_EVERY_MS = 25 * 60000;
 const QBO_AGING_LIST_MAX = 60;
 function qboReportColumns(rep) {
 const cols = (rep && rep.Columns && rep.Columns.Column) || [];
@@ -6781,10 +6783,14 @@ const to = group.to;
 const primary = items[0].account;
 const thread = await threadLoad(env, settings.tenant_id, threadKey);
 const join = threadJoin(thread, ownerMailbox, subject);
+// The IES PDF of every invoice the email is about rides along (a statement
+// carries up to ten, oldest first, within the size limit).
+let attachments = [];
+try { attachments = await qboInvoicePdfAttachments(env, items.map(function (it) { return it.account; }), 10, 0); } catch (e) { attachments = []; }
 let result = null;
 try {
 if (ownerMailbox) {
-result = await sendViaMailbox(env, ownerMailbox, { to: to, subject: join.subject, html: html, fromName: quoteDisplayName(ownerSig.name || cadenceOwner.full_name || ownerMailbox.email), thread: join.thread });
+result = await sendViaMailbox(env, ownerMailbox, { to: to, subject: join.subject, html: html, fromName: quoteDisplayName(ownerSig.name || cadenceOwner.full_name || ownerMailbox.email), thread: join.thread, attachments: attachments });
 if (result && !result.ok && result.needsReconnect) result = { ok: false, error: 'Connected mailbox needs to be reconnected' };
 } else {
 result = await sendEmail(env, {
@@ -6792,7 +6798,7 @@ to: to, subject: join.subject, html: html, kind: 'cadence_' + kind,
 tenantId: settings.tenant_id, userId: cadenceOwner ? cadenceOwner.id : undefined,
 from: ownerSender ? ownerSender.from : OPERATIONS_FROM_EMAIL,
 replyTo: settings.reply_to || (ownerSender ? ownerSender.replyTo : undefined) || undefined,
-thread: join.thread
+thread: join.thread, attachments: attachments
 });
 }
 } catch (e) { result = { ok: false, error: String(e) }; }
@@ -7577,6 +7583,15 @@ const subjectUsed = joined.subject;
 let result = null;
 let sentVia = 'platform';
 const attach = await loadSendAttachments(env, user, account.id, body.documentIds);
+// The invoice itself, as IES renders it, rides along with every manual
+// send about an invoice unless the sender unticks it in the drawer.
+if (body.attachInvoicePdf !== false && full.integration_id && full.external_id) {
+try {
+const existing = attach.attachments.reduce(function (n, a) { return n + Math.floor(String(a.base64 || '').length * 3 / 4); }, 0);
+const pdfs = await qboInvoicePdfAttachments(env, [full], 1, existing);
+pdfs.forEach(function (a) { attach.attachments.push(a); });
+} catch (e) {}
+}
 // Own-sender companies never send from the clAIms address, not even with the
 // user's name on it: the user connects their mailbox first.
 if (!mailbox && !sender.ownDomain && requiresOwnSender(user)) {
@@ -7803,6 +7818,11 @@ const mailbox = await mailboxForUser(env, user);
 const sig = buildSignature(idSettings, user, user.company_name, mailbox && mailbox.email);
 const html = bodyWithSignature(text, sig);
 const attachments = [{ filename: fileName, contentType: 'application/pdf', base64: bytesToBase64(pdfBytes) }];
+// The IES PDF of each invoice on the statement rides along too (up to ten,
+// within the size limit) unless the sender unticked it.
+if (body.attachInvoicePdf !== false) {
+try { (await qboInvoicePdfAttachments(env, accounts, 10, pdfBytes.byteLength)).forEach(function (x) { attachments.push(x); }); } catch (e) {}
+}
 // Every statement email to this customer account goes on one thread.
 const acctThreadRow = await threadLoad(env, user.tenant_id, threadKeyAccount(customerName));
 const acctJoin = threadJoin(acctThreadRow, mailbox, subject);
@@ -8232,6 +8252,63 @@ return btoa(binary);
 // pulled from storage and handed to whichever sender carries the email.
 // Capped at 20MB in total so Gmail (25MB raw) and Resend (40MB) both accept it.
 const ATTACH_TOTAL_LIMIT = 20 * 1024 * 1024;
+// The invoice as IES / QuickBooks renders it, as a PDF. Fetched live from the
+// company file the invoice came from (accounts.integration_id + external_id),
+// so it is always the current copy and nothing is stored twice. Used for the
+// "Invoice PDF (IES)" row on every invoice and attached to every email that
+// goes out about the invoice, manual or automated.
+async function qboInvoicePdf(env, account) {
+if (!account || !account.integration_id || !account.external_id) return null;
+let conn = null;
+try { conn = (await qboLoadConns(env, 'tenant_id=' + pgEq(account.tenant_id) + '&id=' + pgEq(account.integration_id)))[0] || null; } catch (e) { conn = null; }
+if (!conn || !conn.cfg || !conn.cfg.realmId) return null;
+const prefix = qboExtPrefix(conn);
+const ext = String(account.external_id);
+if (ext.indexOf(prefix) !== 0) return null;
+const qboId = ext.slice(prefix.length).replace(/[^0-9]/g, '');
+if (!qboId) return null;
+let bytes = null;
+for (let attempt = 0; attempt < 2 && !bytes; attempt++) {
+const token = await qboAccessToken(env, conn);
+const url = qboApiBase(env) + '/v3/company/' + encodeURIComponent(conn.cfg.realmId) + '/invoice/' + encodeURIComponent(qboId) + '/pdf?minorversion=' + QBO_MINOR_VERSION;
+const res = await fetch(url, { headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/pdf' } });
+if (res.status === 401 && attempt === 0) { conn._access = null; conn.cfg.accessExpiresAt = null; continue; }
+if (!res.ok) return null;
+bytes = new Uint8Array(await res.arrayBuffer());
+}
+if (!bytes || !bytes.length) return null;
+const num = account.invoice_number || ('INV-' + (10000 + Number(account.id)));
+const filename = ('Invoice ' + num + ' - ' + String(account.customer_name || 'customer')).replace(/[^A-Za-z0-9 ._()-]+/g, '_').slice(0, 120) + '.pdf';
+return { bytes: bytes, filename: filename, contentType: 'application/pdf' };
+}
+// GET /api/accounts/invoice-pdf?id=<account id>: streams the IES PDF to the
+// browser (inline, so it opens in a tab). Scoped like every other account read.
+async function handleInvoicePdf(request, env) {
+const user = await getSessionUser(request, env);
+if (!user) return json({ ok: false }, 401);
+const id = new URL(request.url).searchParams.get('id');
+const account = await accountForUser(env, user, id);
+if (!account) return json({ ok: false, error: 'Account not found' }, 404);
+const full = await pgSelectOne(env, 'accounts', 'id=' + pgEq(account.id) + '&select=id,tenant_id,integration_id,external_id,invoice_number,customer_name');
+let pdf = null;
+try { pdf = await qboInvoicePdf(env, full); } catch (e) { pdf = null; }
+if (!pdf) return json({ ok: false, error: 'This invoice has no PDF in IES (it may have been entered by hand, or the IES connection needs attention).' }, 404);
+return new Response(pdf.bytes, { status: 200, headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': 'inline; filename="' + pdf.filename.replace(/"/g, '') + '"', 'Cache-Control': 'private, max-age=300' } });
+}
+// Attachment entries (filename/base64) for the IES PDFs of the given accounts,
+// kept within the email size limit; up to `max` invoices.
+async function qboInvoicePdfAttachments(env, accounts, max, existingBytes) {
+const out = []; let total = existingBytes || 0;
+for (const a of (accounts || []).slice(0, max || 10)) {
+let pdf = null;
+try { pdf = await qboInvoicePdf(env, a); } catch (e) { pdf = null; }
+if (!pdf) continue;
+if (total + pdf.bytes.byteLength > ATTACH_TOTAL_LIMIT) break;
+total += pdf.bytes.byteLength;
+out.push({ filename: pdf.filename, contentType: 'application/pdf', base64: bytesToBase64(pdf.bytes) });
+}
+return out;
+}
 async function loadSendAttachments(env, user, accountId, documentIds) {
 const ids = (Array.isArray(documentIds) ? documentIds : []).map(function (v) { return String(v); }).filter(function (v) { return /^[0-9]+$/.test(v); }).slice(0, 10);
 if (!ids.length) return { attachments: [], skipped: [] };
@@ -12195,6 +12272,7 @@ if (url.pathname === '/api/quickbooks/diagnose' && request.method === 'GET') { r
 if (url.pathname === '/api/quickbooks/tieout' && request.method === 'POST') { return handleQuickBooksTieout(request, env); }
 if (url.pathname === '/api/quickbooks/line-audit' && request.method === 'GET') { return handleQuickBooksLineAudit(request, env); }
 if (url.pathname === '/api/accounts/unapplied' && request.method === 'GET') { return handleAccountsUnapplied(request, env); }
+if (url.pathname === '/api/accounts/invoice-pdf' && request.method === 'GET') { return handleInvoicePdf(request, env); }
 if (url.pathname === '/api/quickbooks/sandbox-cleanup' && request.method === 'POST') { return handleQuickBooksSandboxCleanup(request, env); }
 if (url.pathname === '/api/quickbooks/webhook' && request.method === 'POST') { return handleQuickBooksWebhook(request, env, ctx); }
 if (url.pathname === '/api/quickbooks/continue' && request.method === 'POST') { return handleQuickBooksContinue(request, env, ctx); }
@@ -12369,7 +12447,13 @@ async scheduled(event, env, ctx) {
 // The every-minute trigger only carries QuickBooks / IES syncs and first
 // imports forward (see runQuickBooksSweep); everything else keeps the
 // 5-minute / hourly rhythm below.
-if (event && event.cron === '* * * * *') { ctx.waitUntil(runQuickBooksSweep(env)); return; }
+if (event && event.cron === '* * * * *') {
+ctx.waitUntil(runQuickBooksSweep(env));
+// Customer replies: every connected inbox is read for answers to clAIms
+// threads every two minutes (even minutes), not from the 5-minute trigger.
+if (new Date().getUTCMinutes() % 2 === 0) ctx.waitUntil(runInboundReplySweep(env));
+return;
+}
 const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hour12: false, weekday: 'short', hour: '2-digit', minute: '2-digit' }).formatToParts(new Date());
 const weekday = (parts.find(p => p.type === 'weekday') || {}).value;
 const hour = parseInt((parts.find(p => p.type === 'hour') || {}).value, 10) % 24;
@@ -12391,8 +12475,7 @@ if (weekday !== 'Sat' && weekday !== 'Sun' && hour === 16 && minute >= 30 && min
 if (topOfHour) ctx.waitUntil(runCadenceSweep(env));
 // QuickBooks / IES syncs and first imports run from the every-minute
 // trigger handled above (wrangler.jsonc: "* * * * *"), not from here.
-// Customer replies: read every connected inbox for answers to clAIms threads.
-ctx.waitUntil(runInboundReplySweep(env));
+// Customer replies are read from the every-minute trigger above.
 }
 };
 
