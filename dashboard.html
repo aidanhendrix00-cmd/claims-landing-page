@@ -1200,7 +1200,7 @@
 
     <!-- ===================== UNAPPLIED CREDITS VIEW (Revolve) ===================== -->
     <section class="view" id="view-credits">
-      <div class="topbar"><div><h1>Unapplied Payments &amp; Credit Memos</h1><p>Payments QuickBooks has received but not applied to an invoice, and credit memos that still carry a balance &#8212; money the customer has already been credited that is not reducing any invoice. The Accounts tab nets these against each customer's open invoices (the way the QuickBooks / IES aging does); applying one in QuickBooks moves it from credit to paid on the next sync. Refreshed hourly from every connected file.</p></div><div class="topbar-actions"><button class="btn-ghost" onclick="exportCredits()">Export CSV</button></div></div>
+      <div class="topbar"><div><h1>Unapplied Payments &amp; Credit Memos</h1><p>Payments QuickBooks has received but not applied to an invoice, and credit memos that still carry a balance &#8212; money the customer has already been credited that is not reducing any invoice. The Accounts tab nets these against each customer's open invoices (the way the QuickBooks / IES aging does); applying one in QuickBooks moves it from credit to paid on the next sync. Refreshed every 25 minutes from every connected file.</p></div><div class="topbar-actions"><button class="btn-ghost" onclick="exportCredits()">Export CSV</button></div></div>
       <div class="kpis" id="credits-kpis"></div>
       <div class="mtd-filters" data-scope-panel="credits"></div>
       <div class="collected-filter"><input class="search" style="width:240px;" id="credits-search" placeholder="Search customer or reference" oninput="renderCredits()"><select class="sort" id="credits-kind" onchange="renderCredits()"><option value="all">Payments and credit memos</option><option value="payment">Unapplied payments only</option><option value="credit_memo">Credit memos only</option></select><select class="sort" id="credits-file" onchange="renderCredits()"><option value="all">All QuickBooks files</option></select><select class="sort" id="credits-show" onchange="renderCredits()"><option value="all">All customers</option><option value="covers">Customer has an open balance</option><option value="noopen">Customer has nothing open</option><option value="baddebt">Customer has bad debt written off</option></select><select class="sort" id="credits-sort" onchange="renderCredits()"><option value="amount-desc">Amount (high to low)</option><option value="covers-desc">Covers the most open balance</option><option value="date-asc">Oldest first</option><option value="date-desc">Newest first</option><option value="name-asc">Customer A&ndash;Z</option></select></div>
@@ -2355,6 +2355,9 @@ const OFFICE_MANAGERS = { arizona: { name: "Maria Chen", email: "maria.chen@exam
   function claimsOps(){ return featOn('claimsOps'); }
   /* Revolve files invoices under the QuickBooks company file they came from
      (Greg asked for filters by file, not by billing-address city). */
+  // Revolve pack (Greg): everything is organised by IES company file only - the
+  // business/department split is not shown anywhere on their dashboard.
+  function bizHidden(){ return claimsOps(); }
   function officeWord(){ return claimsOps() ? 'IES file' : (TENANT_DEPTS_CUSTOM ? 'City' : 'Office'); }
   function officesWord(){ return claimsOps() ? 'IES files' : (TENANT_DEPTS_CUSTOM ? 'Cities' : 'Offices'); }
   // The connected IES / QuickBooks company files (from /api/me.files): the
@@ -3368,6 +3371,7 @@ function rebuildOfficeUI(){
     var cur = sel.value;
     sel.innerHTML = '<option value="all">' + (claimsOps() ? 'All IES files' : 'All Offices') + '</option>' + OFFICE_LOCATIONS.map(function(k){ return '<option value="' + k + '">' + hEsc(claimsOps() ? fileLabel(k) : OFFICE_LABELS[k]) + '</option>'; }).join('');
     var lbl = document.querySelector('#officeFilterBox .lbl'); if (lbl) lbl.textContent = claimsOps() ? 'Filter by IES file' : (TENANT_DEPTS_CUSTOM ? 'Filter by City' : 'Filter by Office Location');
+    var deptBox = document.getElementById('dept-filter'); if (deptBox && deptBox.closest('.dept-filter-box')) deptBox.closest('.dept-filter-box').style.display = bizHidden() ? 'none' : '';
     var ok = false;
     for (var i = 0; i < sel.options.length; i++){ if (sel.options[i].value === cur){ ok = true; break; } }
     sel.value = ok ? cur : 'all';
@@ -4214,7 +4218,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
         { label: 'Connected QuickBooks files', value: files.length.toLocaleString(), sub: reconnect ? reconnect + ' need' + (reconnect === 1 ? 's' : '') + ' attention' : 'all healthy', cls: reconnect ? 'up' : '' },
         { label: 'Invoices synced', value: state.invoices.length.toLocaleString(), sub: open.length.toLocaleString() + ' open' },
         { label: 'Open balance synced', value: money0(openBal), sub: 'as QuickBooks reports it' },
-        { label: 'Last sync', value: last ? fmtTimeAgo(last) : '—', sub: 'change checks every few minutes; unapplied credits hourly' }
+        { label: 'Last sync', value: last ? fmtTimeAgo(last) : '—', sub: 'change checks every 2 minutes; credits, journal entries and the IES tie-out every 25 minutes' }
       ];
     } else if (name === 'reports') {
       const { start, end } = monthRange();
@@ -4269,7 +4273,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
     // one sub-customer is seen against its siblings' invoices.
     const keyOf = function(u){ return acctKey(acctRollup() ? (u.parentName || u.customerName) : u.customerName); };
     const inScope = function(u){ const g = groups[keyOf(u)]; if (!g || !g.invoices.length) return creditInScope(u); return g.invoices.some(passesFilters); };
-    return (state.unapplied || []).filter(inScope).map(function(u){
+    const out = (state.unapplied || []).filter(inScope).map(function(u){
       const g = groups[keyOf(u)] || null;
       const openBal = g ? g.openTotal : 0;
       const covers = Math.min(Number(u.amount || 0), openBal);
@@ -4278,6 +4282,15 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
       const firstId = g ? ((g.invoices.filter(function(i){ return i.jobStatus !== 'paid'; })[0] || g.invoices[0] || {}).id) : null;
       return Object.assign({}, u, { group: g, openBal: openBal, covers: covers, badDebt: bd.length, writtenOff: written, firstId: firstId, age: u.date ? hDaysSince(u.date) : null });
     });
+    // "Could clear" is allocated across a customer's credits oldest-first, so
+    // two payments on one $36K balance show $36K and $0 (remainder), not $36K
+    // twice. The rows then add up to the per-customer total in the summary.
+    const left = {};
+    out.slice().sort(function(a, b){ return String(a.date || '').localeCompare(String(b.date || '')); }).forEach(function(r){
+      const k = keyOf(r); if (!(k in left)) left[k] = Number(r.openBal || 0);
+      r.covers = Math.max(0, Math.min(Number(r.amount || 0), left[k])); left[k] -= r.covers;
+    });
+    return out;
   }
   function creditsKpiItems(){
     const rows = creditsRows();
@@ -4327,12 +4340,12 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
       }
     });
     const total = rows.reduce(function(a, r){ return a + Number(r.amount || 0); }, 0);
-    if (!rows.length) { listEl.innerHTML = '<div class="empty">' + ((state.unapplied || []).length ? 'Nothing matches those filters.' : 'No unapplied payments or credit memos in QuickBooks right now. This list refreshes every hour from every connected file.') + '</div>'; return; }
+    if (!rows.length) { listEl.innerHTML = '<div class="empty">' + ((state.unapplied || []).length ? 'Nothing matches those filters.' : 'No unapplied payments or credit memos in QuickBooks right now. This list refreshes every 25 minutes from every connected file.') + '</div>'; return; }
     const pg = pageOf('credits', rows, [q, kind, file, show, sort, state.deptFilter, state.officeFilter].join('|'));
     const perCust = {}; rows.forEach(function(r){ const k = acctKey(acctRollup() ? (r.parentName || r.customerName) : r.customerName); const c = perCust[k] || (perCust[k] = { amt: 0, open: r.openBal }); c.amt += Number(r.amount || 0); });
     const clear = Object.keys(perCust).reduce(function(a, k){ return a + Math.min(perCust[k].amt, perCust[k].open); }, 0);
     listEl.innerHTML = '<div class="aging-summary"><span><b>' + rows.length + '</b> item' + (rows.length === 1 ? '' : 's') + ' on <b>' + Object.keys(perCust).length + '</b> customer' + (Object.keys(perCust).length === 1 ? '' : 's') + '</span><span>Total <b>' + money2(total) + '</b></span><span>Payments <b>' + money2(rows.filter(function(r){ return r.kind === 'payment'; }).reduce(function(a, r){ return a + Number(r.amount || 0); }, 0)) + '</b></span><span>Credit memos <b>' + money2(rows.filter(function(r){ return r.kind !== 'payment' && r.kind !== 'journal'; }).reduce(function(a, r){ return a + Number(r.amount || 0); }, 0)) + '</b></span>' + (rows.some(function(r){ return r.kind === 'journal'; }) ? '<span title="Journal entries and other items on the IES A/R aging that are not invoices; negative adds to the customer balance">Other A/R items <b>' + moneySigned(rows.filter(function(r){ return r.kind === 'journal'; }).reduce(function(a, r){ return a + Number(r.amount || 0); }, 0)) + '</b></span>' : '') + '<span>Could clear <b>' + money2(clear) + '</b> of open balances</span></div>' +
-      pagerHTML(pg, 'items', 'top') + '<div style="overflow-x:auto;"><table class="log"><thead><tr><th>Customer</th><th>QuickBooks file</th><th>Business</th><th>Type</th><th>Reference</th><th>Date</th><th>Age</th><th class="amt">Amount</th><th class="amt">Customer open balance</th><th class="amt">Could clear</th><th>Flags</th></tr></thead><tbody>' +
+      pagerHTML(pg, 'items', 'top') + '<div style="overflow-x:auto;"><table class="log"><thead><tr><th>Customer</th><th>QuickBooks file</th>' + (bizHidden() ? '' : '<th>Business</th>') + '<th>Type</th><th>Reference</th><th>Date</th><th>Age</th><th class="amt">Amount</th><th class="amt">Customer open balance</th><th class="amt">Could clear</th><th>Flags</th></tr></thead><tbody>' +
       pg.rows.map(function(r){
         const flags = (r.badDebt ? '<span class="badge baddebt" title="' + r.badDebt + ' invoice' + (r.badDebt === 1 ? '' : 's') + ' written off, ' + money2(r.writtenOff) + '">BAD DEBT ' + money2(r.writtenOff) + '</span>' : '') +
           (r.openBal <= 0.005 ? '<span class="badge" style="background:#EEF1F4;color:#4A5561;border-color:#D9DEE3;" title="This customer has no open invoices: likely an overpayment or a refund">NOTHING OPEN</span>' : '') +
@@ -4340,7 +4353,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
         return '<tr>' +
           '<td>' + (r.firstId ? acctLink(r.firstId, r.customerName) : hEsc(r.customerName)) + (r.parentName ? '<div style="font-size:11px;color:var(--slate-soft);">under ' + hEsc(r.parentName) + '</div>' : '') + '</td>' +
           '<td>' + hEsc(r.file || '—') + '</td>' +
-          '<td>' + hEsc(r.departmentLabel || (r.group ? acctBizLabel(r.group) : '') || '—') + '</td>' +
+          (bizHidden() ? '' : '<td>' + hEsc(r.departmentLabel || (r.group ? acctBizLabel(r.group) : '') || '—') + '</td>') +
           '<td>' + creditKindLabel(r) + '</td>' +
           '<td style="font-family:var(--font-mono);">' + hEsc(r.reference || '—') + (r.memo ? '<div style="font-size:11px;color:var(--slate-soft);max-width:260px;white-space:normal;">' + hEsc(String(r.memo).slice(0, 120)) + '</div>' : '') + '</td>' +
           '<td style="white-space:nowrap;">' + (r.date ? fmtDate(r.date) : '—') + '</td>' +
@@ -4568,7 +4581,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
   function scopeClearAll(){ mtdLast = null; state.officeFilter = 'all'; state.deptFilter = 'all'; saveState(); renderAll(); }
   function scopeLabel(){
     const o = scopeOffices().map(function(k){ return (claimsOps() ? fileLabel(k) : OFFICE_LABELS[k]) || k; }), d = scopeDepts().map(function(k){ return DEPARTMENT_LABELS[k] || k; });
-    return [o.join(', '), d.join(', ')].filter(Boolean).join(' · ') || ('All ' + (claimsOps() ? 'IES files and businesses' : (TENANT_DEPTS_CUSTOM ? 'cities and businesses' : 'offices and departments')));
+    return [o.join(', '), d.join(', ')].filter(Boolean).join(' · ') || ('All ' + (claimsOps() ? 'IES files' : (TENANT_DEPTS_CUSTOM ? 'cities and businesses' : 'offices and departments')));
   }
   // Every [data-scope-panel] on the page gets the same two rows of chips.
   // data-scope-bars="1" marks tabs whose bar charts can also be clicked.
@@ -4589,11 +4602,11 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
         cityRow = '<div class="mtd-filter-group"><span class="wf-label">' + officesWord() + (claimsOps() ? ' <span style="font-weight:400;color:var(--slate-soft);">(QuickBooks company files)</span>' : '') + '</span><div class="chips" id="' + tab + '-city-chips">' +
           '<div class="chip' + (offices.length ? '' : ' active') + '" onclick="scopeClear(\'office\')">All</div>' + OFFICE_LOCATIONS.map(function(o){ return chip(o, claimsOps() ? fileLabel(o) : (OFFICE_LABELS[o] || o), offices.indexOf(o) !== -1, 'scopeToggleOffice'); }).join('') + '</div></div>';
       }
-      const deptRow = '<div class="mtd-filter-group"><span class="wf-label">' + (TENANT_DEPTS_CUSTOM ? 'Businesses' : 'Departments') + '</span><div class="chips" id="' + tab + '-dept-chips">' +
+      const deptRow = bizHidden() ? '' : '<div class="mtd-filter-group"><span class="wf-label">' + (TENANT_DEPTS_CUSTOM ? 'Businesses' : 'Departments') + '</span><div class="chips" id="' + tab + '-dept-chips">' +
         '<div class="chip' + (depts.length ? '' : ' active') + '" onclick="scopeClear(\'dept\')">All</div>' + Object.keys(DEPARTMENT_LABELS).map(function(d){ return chip(d, DEPARTMENT_LABELS[d] || d, depts.indexOf(d) !== -1, 'scopeToggleDept'); }).join('') + '</div></div>';
       const hint = '<div class="hint" style="margin:0;font-size:12.5px;">' +
         (sub ? ('Pick any number of businesses' + (bars ? ' (or click the bars)' : '') + (depts.length ? (subCities.length > 1 ? '; narrow to a ' + officeWord().toLowerCase() + ' with the row above. ' : '. ') : '; the ' + officesWord().toLowerCase() + ' a business works in appear once you pick one. ') + (bars ? 'The chart, the breakdown and the list below follow the selection' : 'Everything on this tab follows the selection') + ', and so does every other tab.')
-             : ('Pick any number of ' + (SCOPE_HIDE_OFFICES ? bizWord : cityWord + ' and ' + bizWord) + (bars ? ' (or click the bars)' : '') + '. ' + (bars ? 'The charts, the breakdown and the list below follow the selection' : 'Everything on this tab follows the selection') + ', and so does every other tab.')) +
+             : ('Pick any number of ' + (SCOPE_HIDE_OFFICES ? bizWord : (bizHidden() ? cityWord : cityWord + ' and ' + bizWord)) + (bars ? ' (or click the bars)' : '') + '. ' + (bars ? 'The charts, the breakdown and the list below follow the selection' : 'Everything on this tab follows the selection') + ', and so does every other tab.')) +
         ((offices.length || depts.length) ? ' <a href="#" onclick="scopeClearAll(); return false;">Show everything</a>' : '') + '</div>';
       panel.innerHTML = ((sub || claimsOps()) ? deptRow + cityRow : cityRow + deptRow) + hint;
     });
@@ -5405,7 +5418,7 @@ function todoRowHTML(item, num, priority){
   // from, with the free-text columns editable in place.
   function trackerCols(){
     const on = claimsOps();
-    return ['Account', 'Invoice #', 'Invoice Date', 'Age', 'Business', 'City', 'Amount', 'Point of Contact', 'Last Contact', 'Responded?'].concat(on ? ['Claim Status'] : []).concat(['Response Summary', 'Notes', 'Note Time', 'Last Follow-Up', 'Projected Collection', 'Payment Type', on ? 'Sent to Legal (DNC)' : 'Sent to Collections']);
+    return ['Account', 'Invoice #', 'Invoice Date', 'Age'].concat(bizHidden() ? [] : ['Business']).concat([bizHidden() ? 'IES file' : 'City', 'Amount', 'Point of Contact', 'Last Contact', 'Responded?']).concat(on ? ['Claim Status'] : []).concat(['Response Summary', 'Notes', 'Note Time', 'Last Follow-Up', 'Projected Collection', 'Payment Type', on ? 'Sent to Legal (DNC)' : 'Sent to Collections']);
   }
   // A follow-up timestamp is shown on the calendar day it happened here (a
   // send at 10 pm Central is today, not tomorrow's UTC date).
@@ -5427,14 +5440,14 @@ function todoRowHTML(item, num, priority){
   }
   function trackerRowHTML(inv){
     const age = agingDays(inv);
-    const city = OFFICE_LABELS[inv.officeLocation] || inv.officeLocation || '\u2014';
+    const city = (bizHidden() ? fileLabel(inv.officeLocation) : OFFICE_LABELS[inv.officeLocation]) || inv.officeLocation || '\u2014';
     return `
       <tr${isDoNotContact(inv) ? ' class="dnc-row" title="' + dncLabel() + '"' : ''}>
         <td>${acctLink(inv.id, inv.name)}${escalationCellHTML(inv)}</td>
         <td style="font-family:var(--font-mono);">${hEsc(inv.invoiceNumber || '\u2014')}</td>
         <td>${fmtDate(inv.invoiceDate)}</td>
         <td><span class="age-pill ${agingBucketClass(age)}">${age} day${age===1?'':'s'}</span></td>
-        <td><span class="badge dept">${hEsc(DEPARTMENT_LABELS[inv.department] || inv.department || '\u2014')}</span></td>
+        ${bizHidden() ? '' : '<td><span class="badge dept">' + hEsc(DEPARTMENT_LABELS[inv.department] || inv.department || '\u2014') + '</span></td>'}
         <td><span class="badge office">${hEsc(city)}</span></td>
         <td class="amt">${money2(balanceDue(inv))}${isPartiallyPaid(inv) ? `<span class="paid-sub">${money2(paidAmt(inv))} paid of ${money2(inv.amount)}</span>` : ''}${unappliedSubHTML(inv)}</td>
         <td class="tracker-text"><textarea rows="2" placeholder="Name, email, phone\u2026" onchange="setTrackerText(${inv.id}, 'contactInfo', this.value)">${hEsc(inv.contactInfo || '')}</textarea></td>
@@ -6061,7 +6074,7 @@ function todoRowHTML(item, num, priority){
     const total = records.reduce((s,r) => s + r.amount, 0);
     const selectionNote = (mtdSelectedOffices.length || mtdSelectedDepts.length)
       ? [mtdSelectedOffices.map(o => (filesCharts() ? fileLabel(o) : OFFICE_LABELS[o]) || o).join(', '), mtdSelectedDepts.map(d => DEPARTMENT_LABELS[d] || d).join(', ')].filter(Boolean).join(' \u00b7 ')
-      : 'All ' + (claimsOps() ? 'IES files and businesses' : (TENANT_DEPTS_CUSTOM ? 'cities and businesses' : 'offices and departments'));
+      : 'All ' + (claimsOps() ? 'IES files' : (TENANT_DEPTS_CUSTOM ? 'cities and businesses' : 'offices and departments'));
     document.getElementById('mtd-kpis').innerHTML = `
       <div class="kpi"><div class="label">Invoiced &mdash; ${monthLabel()}</div><div class="value">$${total.toLocaleString(undefined,{maximumFractionDigits:0})}</div><div class="sub">${records.length} invoice${records.length===1?'':'s'} dated this month \u00b7 ${hEsc(selectionNote)}</div></div>
       <div class="kpi"><div class="label">Data Sources</div><div class="value" style="font-size:15px;">${hEsc(dataSourcesLabel())}</div><div class="sub">${dataSourcesLive() ? 'Synced automatically, no manual entry' : 'Not connected yet'}</div></div>
@@ -6125,13 +6138,13 @@ function todoRowHTML(item, num, priority){
       const label = /^\d{4}-\d{2}$/.test(k) ? (monthNames[Number(k.slice(5, 7)) - 1] + ' ' + k.slice(0, 4)) : 'Undated';
       return `<div class="aging-dept">
         <div class="aging-dept-head"><span>${label}<span class="cnt">${monthCounts[k] || list.length} invoice${(monthCounts[k] || list.length)===1?'':'s'}${list.length < (monthCounts[k] || 0) ? ' \u00b7 ' + list.length + ' on this page' : ''}</span></span><span class="tot">${money2(mTotal)}</span></div>
-        <div style="overflow-x:auto;"><table class="aging"><thead><tr><th>Account</th><th>Invoice #</th><th>Invoice date</th><th>${TENANT_DEPTS_CUSTOM ? 'Business' : 'Department'}</th><th>${officeWord()}</th><th>Payer</th><th>Status</th><th class="amt">Invoiced</th><th class="amt">Balance</th><th></th></tr></thead><tbody>
+        <div style="overflow-x:auto;"><table class="aging"><thead><tr><th>Account</th><th>Invoice #</th><th>Invoice date</th>${bizHidden() ? '' : '<th>' + (TENANT_DEPTS_CUSTOM ? 'Business' : 'Department') + '</th>'}<th>${officeWord()}</th><th>Payer</th><th>Status</th><th class="amt">Invoiced</th><th class="amt">Balance</th><th></th></tr></thead><tbody>
         ${list.map(inv => `<tr${isDoNotContact(inv) ? ' class="dnc-row" title="' + dncLabel() + '"' : ''}>
           <td><div style="font-weight:600;color:var(--ink);">${acctLink(inv.id, inv.name)}</div><div style="font-size:11px;color:var(--slate-soft);">${hEsc(inv.meta || '')}</div></td>
           <td style="font-family:var(--font-mono);font-size:11.5px;white-space:nowrap;">${hEsc(inv.invoiceNumber || '\u2014')}</td>
           <td style="white-space:nowrap;">${inv.invoiceDate ? fmtDate(inv.invoiceDate) : '\u2014'}</td>
-          <td>${hEsc(deptLabel(inv) || DEPARTMENT_LABELS[inv.department] || inv.department || '\u2014')}</td>
-          <td>${hEsc(OFFICE_LABELS[inv.officeLocation] || inv.officeLocation || '\u2014')}</td>
+          ${bizHidden() ? '' : '<td>' + hEsc(deptLabel(inv) || DEPARTMENT_LABELS[inv.department] || inv.department || '\u2014') + '</td>'}
+          <td>${hEsc((bizHidden() ? fileLabel(inv.officeLocation) : OFFICE_LABELS[inv.officeLocation]) || inv.officeLocation || '\u2014')}</td>
           <td><span class="badge ${inv.payer}">${PAYER_LABELS[inv.payer] || inv.payer || '\u2014'}</span></td>
           <td><span class="badge sfstatus"><span class="sfdot"></span>${STATUS_LABELS[inv.jobStatus] || inv.jobStatus || '\u2014'}</span>${claimsOps() ? escalationCellHTML(inv) : escStatusHTML(inv)}</td>
           <td class="amt">${money2(inv.amount)}</td>
@@ -6173,12 +6186,12 @@ function todoRowHTML(item, num, priority){
     if(!rows.length){ listEl.innerHTML = '<div class="empty">No invoices have been written off as bad debt' + (q ? ' matching "' + hEsc(q) + '"' : '') + '.</div>'; return; }
     const pg = pageOf('baddebt', rows, [q, sort, state.deptFilter, state.officeFilter].join('|'));
     const showCity = !bizCharts();
-    listEl.innerHTML = pagerHTML(pg, 'invoices', 'top') + '<table class="log bd-table"><thead><tr><th>Customer</th><th>Invoice #</th><th>Business</th>' + (showCity ? '<th>' + officeWord() + '</th>' : '') + '<th>Invoice date</th><th>Written off</th><th class="amt">Invoiced</th><th class="amt">Paid before write-off</th><th class="amt">Written off</th><th class="amt">Balance left</th></tr></thead><tbody>' +
+    listEl.innerHTML = pagerHTML(pg, 'invoices', 'top') + '<table class="log bd-table"><thead><tr><th>Customer</th><th>Invoice #</th>' + (bizHidden() ? '' : '<th>Business</th>') + (showCity ? '<th>' + officeWord() + '</th>' : '') + '<th>Invoice date</th><th>Written off</th><th class="amt">Invoiced</th><th class="amt">Paid before write-off</th><th class="amt">Written off</th><th class="amt">Balance left</th></tr></thead><tbody>' +
       pg.rows.map(function(inv){
         const paidCash = Math.max(0, Number(inv.amountPaid || 0) - Number(inv.creditAmount || 0));
         const left = Math.max(0, Number(inv.amount || 0) - Number(inv.amountPaid || 0));
         return '<tr><td><b>' + acctLink(inv.id, inv.name) + '</b>' + (inv.claimNumber ? '<div class="acct-sub">' + hEsc(inv.claimNumber) + '</div>' : '') + '</td>' +
-          '<td style="font-family:var(--font-mono);font-size:11.5px;">' + hEsc(inv.invoiceNumber || ('#' + inv.id)) + '</td><td>' + hEsc(deptLabel(inv)) + '</td>' + (showCity ? '<td>' + hEsc(OFFICE_LABELS[inv.officeLocation] || inv.officeLocation || '') + '</td>' : '') +
+          '<td style="font-family:var(--font-mono);font-size:11.5px;">' + hEsc(inv.invoiceNumber || ('#' + inv.id)) + '</td>' + (bizHidden() ? '' : '<td>' + hEsc(deptLabel(inv)) + '</td>') + (showCity ? '<td>' + hEsc((bizHidden() ? fileLabel(inv.officeLocation) : OFFICE_LABELS[inv.officeLocation]) || inv.officeLocation || '') + '</td>' : '') +
           '<td>' + (inv.invoiceDate ? fmtDate(inv.invoiceDate) : '—') + '</td><td>' + (inv.badDebtAt ? fmtDate(inv.badDebtAt) : '—') + '</td>' +
           '<td class="amt">$' + Number(inv.amount || 0).toLocaleString(undefined,{minimumFractionDigits:2}) + '</td>' +
           '<td class="amt">$' + paidCash.toLocaleString(undefined,{minimumFractionDigits:2}) + '</td>' +
@@ -6973,7 +6986,7 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
       const d = inv.invoiceDate ? String(inv.invoiceDate) : '';
       if(d && (!g.newest || d > g.newest)) g.newest = d;
       if(d && (!g.oldest || d < g.oldest)) g.oldest = d;
-      g.biz[deptLabel(inv)] = 1; g.cities[OFFICE_LABELS[inv.officeLocation] || inv.officeLocation || ''] = 1;
+      g.biz[deptLabel(inv)] = 1; g.cities[(bizHidden() ? fileLabel(inv.officeLocation) : OFFICE_LABELS[inv.officeLocation]) || inv.officeLocation || ''] = 1;
       if(inv.jobStatus !== 'paid' && invBalance(inv) > 0){ g.openCount++; g.openTotal += invBalance(inv); g.ageSum += agingDays(inv); g.ageN++; }
       if(inv.lastContact && String(inv.lastContact) > String(g.lastContact)) g.lastContact = inv.lastContact;
       if(!g.contact && inv.contact) g.contact = inv.contact;
@@ -7046,7 +7059,7 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     if(syncBtn) syncBtn.style.display = (state.currentUser && state.currentUser.role === 'admin') ? '' : 'none';
     const hint = document.getElementById('accts-hint');
     if(hint) hint.textContent = state.currentUser
-      ? (hasQb ? (claimsOps() ? 'Balances are open invoices less unapplied payments and credit memos, rolled up to the QuickBooks customer' + (acctRollup() ? '' : ' (roll-up off: one row per sub-customer)') + ' - the same way the QuickBooks / IES A/R aging reports them. Credits refresh hourly, invoices continuously.' : 'Invoices and customers sync automatically from your connected QuickBooks / Intuit Enterprise Suite companies; use Pull to fetch the latest right now.') : 'Connect QuickBooks or Intuit Enterprise Suite on the Integrations tab and every invoice and customer will appear here automatically.')
+      ? (hasQb ? (claimsOps() ? 'Balances are open invoices less unapplied payments and credit memos, rolled up to the QuickBooks customer' + (acctRollup() ? '' : ' (roll-up off: one row per sub-customer)') + ' - the same way the QuickBooks / IES A/R aging reports them. Credits refresh every 25 minutes, invoices within 2 minutes of a change.' : 'Invoices and customers sync automatically from your connected QuickBooks / Intuit Enterprise Suite companies; use Pull to fetch the latest right now.') : 'Connect QuickBooks or Intuit Enterprise Suite on the Integrations tab and every invoice and customer will appear here automatically.')
       : 'Demo workspace — accounts are grouped from the sample invoices.';
     const acctStatus = statusShowValue(f.partialOnly ? 'partial' : f.status);
     const creditFilter = acctStatus === 'credits' || acctStatus === 'unapplied' || acctStatus === 'creditmemo';
@@ -7083,13 +7096,13 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     const pg = pageOf('accounts', groups, [q, f.sort, f.includePaid ? 1 : 0, acctRollup() ? 1 : 0, acctStatus, state.deptFilter, state.officeFilter].join('|'));
     wrap.innerHTML = pagerHTML(pg, 'accounts', 'top') + `
       <table class="log">
-        <thead><tr><th>Account</th><th>Invoices</th><th>Business / Department</th><th>${officeWord()}</th><th>${claimsOps() ? 'A/R balance <span style="font-weight:400;color:var(--slate-soft);">(net of credits)</span>' : 'Total open'}</th><th>Avg age</th><th>Last contact</th>${claimsOps() ? '<th>Last payment</th>' : ''}<th></th></tr></thead>
+        <thead><tr><th>Account</th><th>Invoices</th>${bizHidden() ? '' : '<th>Business / Department</th>'}<th>${officeWord()}</th><th>${claimsOps() ? 'A/R balance <span style="font-weight:400;color:var(--slate-soft);">(net of credits)</span>' : 'Total open'}</th><th>Avg age</th><th>Last contact</th>${claimsOps() ? '<th>Last payment</th>' : ''}<th></th></tr></thead>
         <tbody>
           ${pg.rows.map(g => `
             <tr class="acct-row" data-key="${hEsc(g.key)}" onclick="openAccountPanel(this.dataset.key)">
               <td><div class="acct-name">${hEsc(g.name)}${claimsOps() && g.creditTotal > 0.005 ? ' <span class="badge credit" title="' + hEsc((unappliedGroupSummary(g) || {}).label || 'credit') + ' - netted against the open invoices">CREDIT $' + g.creditTotal.toLocaleString(undefined,{minimumFractionDigits:2}) + '</span>' : (claimsOps() && g.creditTotal < -0.005 ? ' <span class="badge credit" title="Journal entry or other item on the IES A/R aging that adds to this balance">+A/R ITEM $' + Math.abs(g.creditTotal).toLocaleString(undefined,{minimumFractionDigits:2}) + '</span>' : '')}</div>${g.subCount ? '<div class="acct-sub" title="' + hEsc(Object.keys(g.subs).sort(nameCompare).join('\n')) + '">' + g.subCount + ' sub-customer' + (g.subCount === 1 ? '' : 's') + ': ' + hEsc(acctSubsLabel(g, 3)) + '</div>' : ''}<div class="acct-sub">${hEsc(g.contact || 'No contact on file')}${g.contactEmail ? ' · ' + hEsc(g.contactEmail) : ''}${g.sensitive ? ' · <span class="badge sensitive" style="font-size:9.5px;">SENSITIVE</span>' : ''}${g.badDebt ? ' · <span class="badge baddebt" style="font-size:9.5px;">BAD DEBT ×' + g.badDebt + '</span>' : ''}${g.escalated ? ' · <span style="color:var(--rust);font-weight:600;">' + g.escalated + ' escalated</span>' : ''}${g.dnc ? ' · <span style="color:var(--rust);font-weight:600;">Do not contact</span>' : ''}</div>${escalationGroupHTML(g.invoices)}</td>
               <td><b>${f.includePaid ? g.count : g.openCount}</b>${f.includePaid && g.openCount !== g.count ? '<div class="acct-sub">' + g.openCount + ' open</div>' : ''}${g.creditOnly ? '<div class="acct-sub">nothing open</div>' : ''}</td>
-              <td>${hEsc(acctBizLabel(g))}</td>
+              ${bizHidden() ? '' : '<td>' + hEsc(acctBizLabel(g)) + '</td>'}
               <td>${hEsc(Object.keys(g.cities).filter(Boolean).sort().join(', '))}</td>
               <td class="amt">${acctBalanceCellHTML(g)}</td>
               <td>${g.openCount ? g.avgAge + ' days' : '—'}</td>
@@ -7098,7 +7111,7 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
               <td style="white-space:nowrap;"><button class="btn-small" data-key="${hEsc(g.key)}" onclick="event.stopPropagation(); openAccountPanel(this.dataset.key)">Open</button></td>
             </tr>`).join('')}
         </tbody>
-        <tfoot><tr><td style="font-weight:600;padding:10px 16px;">${groups.length} account${groups.length === 1 ? '' : 's'}</td><td style="font-weight:600;">${totInv}</td><td></td><td></td><td class="amt" style="font-weight:600;">${claimsOps() ? moneySigned(totNet) + (totCredit > 0.005 ? '<div class="acct-sub" style="font-weight:400;white-space:nowrap;">Invoices $' + totOpen.toLocaleString(undefined,{minimumFractionDigits:2}) + ' − credits $' + totCredit.toLocaleString(undefined,{minimumFractionDigits:2}) + '</div>' : '') : '$' + totOpen.toLocaleString(undefined,{minimumFractionDigits:2})}</td><td></td><td></td>${claimsOps() ? '<td></td>' : ''}<td></td></tr></tfoot>
+        <tfoot><tr><td style="font-weight:600;padding:10px 16px;">${groups.length} account${groups.length === 1 ? '' : 's'}</td><td style="font-weight:600;">${totInv}</td>${bizHidden() ? '' : '<td></td>'}<td></td><td class="amt" style="font-weight:600;">${claimsOps() ? moneySigned(totNet) + (totCredit > 0.005 ? '<div class="acct-sub" style="font-weight:400;white-space:nowrap;">Invoices $' + totOpen.toLocaleString(undefined,{minimumFractionDigits:2}) + ' − credits $' + totCredit.toLocaleString(undefined,{minimumFractionDigits:2}) + '</div>' : '') : '$' + totOpen.toLocaleString(undefined,{minimumFractionDigits:2})}</td><td></td><td></td>${claimsOps() ? '<td></td>' : ''}<td></td></tr></tfoot>
       </table>` + pagerHTML(pg, 'accounts');
   }
   // CSV of the accounts list as shown (filters, search and roll-up applied),
@@ -7193,7 +7206,7 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     })();
     const rows = g.invoices.slice().sort(function(a, b){ return String(b.invoiceDate || '').localeCompare(String(a.invoiceDate || '')); });
     document.getElementById('acct-inv-table').innerHTML =
-      '<thead><tr><th></th><th>Invoice #</th><th>Invoice date</th><th>Age</th><th>Business</th><th>' + officeWord() + '</th><th>Amount</th><th>Balance</th><th>Status</th><th>Last follow-up</th>' + (claimsOps() ? '<th>Last payment</th>' : '') + '</tr></thead><tbody>' +
+      '<thead><tr><th></th><th>Invoice #</th><th>Invoice date</th><th>Age</th>' + (bizHidden() ? '' : '<th>Business</th>') + '<th>' + officeWord() + '</th><th>Amount</th><th>Balance</th><th>Status</th><th>Last follow-up</th>' + (claimsOps() ? '<th>Last payment</th>' : '') + '</tr></thead><tbody>' +
       rows.map(function(inv){
         const paid = inv.jobStatus === 'paid' || invBalance(inv) <= 0;
         return '<tr class="' + (paid ? 'paid' : '') + '">' +
@@ -7201,8 +7214,8 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
           '<td>' + acctLink(inv.id, inv.invoiceNumber || ('#' + inv.id)) + (g.subCount && acctKey(inv.name) !== g.key ? '<div class="acct-sub" style="font-size:11px;">' + hEsc(inv.name) + '</div>' : '') + '</td>' +
           '<td>' + (inv.invoiceDate ? fmtDate(inv.invoiceDate) : '—') + '</td>' +
           '<td>' + agingDays(inv) + 'd</td>' +
-          '<td>' + hEsc(deptLabel(inv)) + '</td>' +
-          '<td>' + hEsc(OFFICE_LABELS[inv.officeLocation] || inv.officeLocation || '') + '</td>' +
+          (bizHidden() ? '' : '<td>' + hEsc(deptLabel(inv)) + '</td>') +
+          '<td>' + hEsc((bizHidden() ? fileLabel(inv.officeLocation) : OFFICE_LABELS[inv.officeLocation]) || inv.officeLocation || '') + '</td>' +
           '<td class="amt">$' + Number(inv.amount || 0).toLocaleString(undefined,{minimumFractionDigits:2}) + '</td>' +
           '<td class="amt">$' + invBalance(inv).toLocaleString(undefined,{minimumFractionDigits:2}) + '</td>' +
           '<td>' + hEsc(STATUS_LABELS[inv.jobStatus] || inv.jobStatus || '') + (claimsOps() ? escalationCellHTML(inv) : escStatusHTML(inv) + (isDoNotContact(inv) ? ' <span class="badge escalated">DNC</span>' : '')) + '</td>' +
@@ -7321,8 +7334,8 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     doc.text(rows.length + ' invoice' + (rows.length === 1 ? '' : 's') + '  |  Balance due ' + money(bal) + (ages.length ? '  |  Average age ' + avgAge + ' days' : ''), 40, who ? 124 : 110);
     doc.autoTable({
       startY: who ? 140 : 126,
-      head: [['Invoice #', 'Invoice date', 'Age', 'Business', 'Description', 'Amount', 'Paid', 'Balance']],
-      body: rows.map(function(i){ return [i.invoiceNumber || ('#' + i.id), i.invoiceDate ? fmtDate(i.invoiceDate) : '', agingDays(i) + 'd', deptLabel(i), String(i.meta || i.scopeOfWork || '').replace(/&middot;/g, '-').replace(/&amp;/g, '&').replace(/<[^>]*>/g, '').slice(0, 60), money(i.amount), money(i.amountPaid || 0), money(invBalance(i))]; }),
+      head: [['Invoice #', 'Invoice date', 'Age', bizHidden() ? 'IES file' : 'Business', 'Description', 'Amount', 'Paid', 'Balance']],
+      body: rows.map(function(i){ return [i.invoiceNumber || ('#' + i.id), i.invoiceDate ? fmtDate(i.invoiceDate) : '', agingDays(i) + 'd', bizHidden() ? (fileLabel(i.officeLocation) || '') : deptLabel(i), String(i.meta || i.scopeOfWork || '').replace(/&middot;/g, '-').replace(/&amp;/g, '&').replace(/<[^>]*>/g, '').slice(0, 60), money(i.amount), money(i.amountPaid || 0), money(invBalance(i))]; }),
       foot: [['', '', '', '', 'Total', money(total), money(paid), money(bal)]],
       styles: { font: 'helvetica', fontSize: 8.5, cellPadding: 4 },
       headStyles: { fillColor: [23, 23, 23], textColor: 255 },
@@ -7560,8 +7573,9 @@ Hard rules - these override everything above:
     const box = document.getElementById('esc-search');
     if (box) { if (document.activeElement === box) f.search = box.value; else if (box.value !== f.search) box.value = f.search; }
     const off = document.getElementById('esc-office');
-    if (off) { const want = `<option value="all">${officeWord()}: All</option>` + OFFICE_LOCATIONS.map(o => `<option value="${hEsc(o)}">${hEsc(OFFICE_LABELS[o] || o)}</option>`).join(''); if (off.innerHTML !== want) off.innerHTML = want; if (off.value !== f.office) off.value = OFFICE_LABELS[f.office] ? f.office : 'all'; }
+    if (off) { const want = `<option value="all">${officeWord()}: All</option>` + OFFICE_LOCATIONS.map(o => `<option value="${hEsc(o)}">${hEsc((bizHidden() ? fileLabel(o) : OFFICE_LABELS[o]) || o)}</option>`).join(''); if (off.innerHTML !== want) off.innerHTML = want; if (off.value !== f.office) off.value = OFFICE_LABELS[f.office] ? f.office : 'all'; }
     const dep = document.getElementById('esc-dept');
+    if (dep) dep.style.display = bizHidden() ? 'none' : '';
     if (dep) { const want = `<option value="all">${TENANT_DEPTS_CUSTOM ? 'Business' : 'Department'}: All</option>` + Object.keys(DEPARTMENT_LABELS).map(d => `<option value="${hEsc(d)}">${hEsc(DEPARTMENT_LABELS[d] || d)}</option>`).join(''); if (dep.innerHTML !== want) dep.innerHTML = want; if (dep.value !== f.dept) dep.value = DEPARTMENT_LABELS[f.dept] ? f.dept : 'all'; }
     [['esc-payer', 'payer'], ['esc-notified', 'notified'], ['esc-sort', 'sort']].forEach(function(pair){ const el = document.getElementById(pair[0]); if (el && el.value !== f[pair[1]]) el.value = f[pair[1]]; });
     const clear = document.getElementById('esc-clear'); if (clear) clear.style.display = (f.search || f.office !== 'all' || f.dept !== 'all' || f.payer !== 'all' || f.notified !== 'all') ? '' : 'none';
@@ -7766,7 +7780,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
     if(!inv) return;
     document.getElementById('detail-title').textContent = `Manage \u2014 ${inv.name}`;
     const claimBit = inv.claimNumber ? ` \u00b7 Claim ${inv.claimNumber}` : '';
-    document.getElementById('detail-sub').textContent = `${TENANT_DEPTS_CUSTOM ? deptLabel(inv) : OFFICE_LABELS[inv.officeLocation]} \u00b7 ${inv.jobNumber}${claimBit}${TENANT_DEPTS_CUSTOM ? '' : ' \u00b7 ' + DEPARTMENT_LABELS[inv.department] + ' \u2014 ' + CATEGORY_LABELS[inv.category]} \u00b7 ${PAYER_LABELS[inv.payer]} \u00b7 ${inv.days} days since contact \u00b7 $${inv.amount.toLocaleString(undefined,{minimumFractionDigits:2})}`;
+    document.getElementById('detail-sub').textContent = `${bizHidden() ? fileLabel(inv.officeLocation) : (TENANT_DEPTS_CUSTOM ? deptLabel(inv) : OFFICE_LABELS[inv.officeLocation])} \u00b7 ${inv.jobNumber}${claimBit}${TENANT_DEPTS_CUSTOM ? '' : ' \u00b7 ' + DEPARTMENT_LABELS[inv.department] + ' \u2014 ' + CATEGORY_LABELS[inv.category]} \u00b7 ${PAYER_LABELS[inv.payer]} \u00b7 ${inv.days} days since contact \u00b7 $${inv.amount.toLocaleString(undefined,{minimumFractionDigits:2})}`;
     document.getElementById('detail-status-badge').innerHTML = `<span class="badge sfstatus" style="font-size:12px;padding:5px 10px;"><span class="sfdot"></span>${STATUS_LABELS[inv.jobStatus]}</span>` + (function(){ if (!claimsOps()) return ''; const h = claimStatusBadgeHTML(inv, true) + followUpBadgeHTML(inv) + escalationBadgesHTML(inv, true); return h ? '<div class="esc-row" style="margin-top:8px;">' + h + '</div>' : ''; })();
     document.querySelectorAll('#currently-with-toggle .cw-btn').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.val === inv.currentlyWith);
@@ -7806,7 +7820,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
       if (TENANT_DEPTS_CUSTOM) {
         const kv = function(k, v, muted){ return '<div class="hist-kv"><div class="k">' + k + '</div><div class="v' + (muted ? ' muted' : '') + '">' + v + '</div></div>'; };
         document.getElementById('detail-tracker-facts').innerHTML =
-          kv('Business', hEsc(deptLabel(inv))) +
+          (bizHidden() ? kv('IES file', hEsc(fileLabel(inv.officeLocation) || '\u2014')) : kv('Business', hEsc(deptLabel(inv)))) +
           kv('Invoice age', agingDays(inv) + ' days') +
           kv('Last contact', inv.lastContact ? fmtDate(inv.lastContact) + fromAccountsBadge(inv) : 'None yet', !inv.lastContact) +
           kv('Last follow-up', inv.lastFollowUpAt ? (fmtDate(followUpDay(inv.lastFollowUpAt)) + fromAccountsBadge(inv) + (inv.lastFollowUpBy ? '<div style="font-weight:400;font-size:12px;">by ' + hEsc(fromAccountsName(inv.lastFollowUpBy)) + '</div>' : '')) : 'None yet', !inv.lastFollowUpAt) +
@@ -7852,7 +7866,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
     if(!inv) return;
     currentHistoryId = id;
     document.getElementById('hist-title').textContent = 'Account History — ' + inv.name;
-    document.getElementById('hist-sub').textContent = [inv.invoiceNumber, TENANT_DEPTS_CUSTOM ? null : (OFFICE_LABELS[inv.officeLocation] || inv.officeLocation), deptLabel(inv), inv.claimNumber ? ('Claim ' + inv.claimNumber) : null].filter(Boolean).join(' · ');
+    document.getElementById('hist-sub').textContent = [inv.invoiceNumber, bizHidden() ? fileLabel(inv.officeLocation) : (TENANT_DEPTS_CUSTOM ? null : (OFFICE_LABELS[inv.officeLocation] || inv.officeLocation)), bizHidden() ? null : deptLabel(inv), inv.claimNumber ? ('Claim ' + inv.claimNumber) : null].filter(Boolean).join(' · ');
     document.getElementById('hist-summary').innerHTML = '';
     (function(){ const el = document.getElementById('hist-unapplied'); if (el) el.innerHTML = ''; })();
     document.getElementById('hist-timeline').innerHTML = '<div class="hist-empty">Loading…</div>';
@@ -8028,7 +8042,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
     const name = (inv && inv.name) || 'this account';
     document.getElementById('msg-title').textContent = 'Messages sent — ' + name;
     document.getElementById('msg-sub').textContent = inv
-      ? [inv.invoiceNumber, TENANT_DEPTS_CUSTOM ? null : (OFFICE_LABELS[inv.officeLocation] || inv.officeLocation), deptLabel(inv), inv.claimNumber ? ('Claim ' + inv.claimNumber) : null].filter(Boolean).join(' · ')
+      ? [inv.invoiceNumber, bizHidden() ? fileLabel(inv.officeLocation) : (TENANT_DEPTS_CUSTOM ? null : (OFFICE_LABELS[inv.officeLocation] || inv.officeLocation)), bizHidden() ? null : deptLabel(inv), inv.claimNumber ? ('Claim ' + inv.claimNumber) : null].filter(Boolean).join(' · ')
       : '';
     document.getElementById('msg-earlier').innerHTML = '';
     document.getElementById('msg-earlier-count').textContent = '';
@@ -8875,8 +8889,21 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
     }).join('');
   }
 
+  // Invoices mirrored from IES / QuickBooks have the invoice itself as a PDF,
+  // fetched live from the company file (never stored twice). It shows as the
+  // first "document" on the invoice and rides along with every email about it.
+  function hasIesPdf(inv){ return !!(inv && inv.externalId && /^qbo/i.test(String(inv.externalId)) && state.currentUser); }
+  function iesPdfUrl(inv){ return '/api/accounts/invoice-pdf?id=' + encodeURIComponent(inv.id); }
+  function openIesPdf(id){ const inv = findInv(id); if(!inv) return; window.open(iesPdfUrl(inv), '_blank', 'noopener'); }
   function renderDetailDocs(inv){
-    document.getElementById('detail-docs').innerHTML = inv.documents.map(d => `
+    const iesRow = hasIesPdf(inv) ? `
+      <div class="doc-row">
+        <div class="doc-left"><div class="doc-icon auto">PDF</div> Invoice PDF (IES) &middot; ${hEsc(inv.invoiceNumber || ('#' + inv.id))} <span style="color:var(--slate-soft);font-size:11.5px;">&middot; live from the company file</span></div>
+        <div class="doc-row-actions">
+          <button class="btn-small" onclick="openIesPdf(${inv.id})">Open</button>
+        </div>
+      </div>` : '';
+    document.getElementById('detail-docs').innerHTML = iesRow + inv.documents.map(d => `
       <div class="doc-row">
         <div class="doc-left"><div class="doc-icon ${d.auto?'auto':''}">${String(d.kind||'DOC').slice(0,3).toUpperCase()}</div> ${d.label ? d.label + ' &middot; ' : ''}${d.name}</div>
         <div class="doc-row-actions">
@@ -9913,13 +9940,19 @@ Hard rules - these override everything above:
     const docs = currentInvoice.documents || [];
     const checked = {};
     box.querySelectorAll('input[type=checkbox]').forEach(function(c){ checked[c.value] = c.checked; });
-    box.innerHTML = docs.length ? docs.map(d => `
+    const iesTick = hasIesPdf(currentInvoice) ? `
+      <div class="doc-check">
+        <input type="checkbox" id="chk-ies-pdf" value="ies-pdf" ${checked['ies-pdf'] === false ? '' : 'checked'}>
+        <label for="chk-ies-pdf">Invoice PDF from IES <span style="color:var(--slate-soft);">(${hEsc(currentInvoice.invoiceNumber || ('#' + currentInvoice.id))}, fetched when you send)</span></label>
+      </div>` : '';
+    box.innerHTML = iesTick + (docs.length ? docs.map(d => `
       <div class="doc-check">
         <input type="checkbox" id="chk-${d.id}" value="${d.id}" ${checked[String(d.id)] === false ? '' : 'checked'}>
         <label for="chk-${d.id}">${hEsc(d.label || d.name)}${d.label && d.label !== d.name ? ' <span style="color:var(--slate-soft);">(' + hEsc(d.name) + ')</span>' : ''}</label>
       </div>
-    `).join('') : '<div class="hint" style="margin:0 0 4px;">No documents on this account yet. Upload one to send it with this message.</div>';
+    `).join('') : '<div class="hint" style="margin:0 0 4px;">No ' + (iesTick ? 'other ' : '') + 'documents on this account yet. Upload one to send it with this message.</div>');
   }
+  function attachIesPdfTicked(){ const c = document.getElementById('chk-ies-pdf'); return c ? !!c.checked : true; }
   function draftUploadDocuments(){
     const inv = currentInvoice;
     const fileEl = document.getElementById('draft-upload-file');
@@ -10053,6 +10086,7 @@ Hard rules - these override everything above:
         recipient: currentRecipient,
         localDate: localDay(),
         documentIds: selectedDocs().filter(function(d){ return d.remote && /^[0-9]+$/.test(String(d.id)); }).map(function(d){ return d.id; }),
+        attachInvoicePdf: attachIesPdfTicked(),
         cc: (function(){ const el = document.getElementById('draft-cc'); return el ? el.value : ''; })()
       })
     }).then(function(r){ return r.json(); }).then(function(res){
@@ -10258,7 +10292,7 @@ renderRealIntegrations();
 // not invoices (journal entries etc.), as the server saved it.
 function tieoutHTML(integ){
 const t = integ.tieout;
-if (!t) return `<div class="sub" style="margin-top:4px;">IES tie-out: not run yet — runs every hour once IES reads are available${integ.lastError ? '' : ' (first run within the hour)'}.</div>`;
+if (!t) return `<div class="sub" style="margin-top:4px;">IES tie-out: not run yet — runs every 25 minutes once IES reads are available${integ.lastError ? '' : ' (first run within 25 minutes)'}.</div>`;
 const m2 = function(n){ return '$' + Number(n || 0).toLocaleString(undefined,{minimumFractionDigits:2, maximumFractionDigits:2}); };
 const ok = !t.mismatchCount && !t.invoices.missingInClaimsCount && !t.invoices.balanceDiffersCount;
 const diff = Math.round((Number(t.claimsTotal) - Number(t.iesTotal)) * 100) / 100;
