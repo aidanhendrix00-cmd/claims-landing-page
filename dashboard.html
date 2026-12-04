@@ -1339,7 +1339,7 @@
       <div class="rule-card" id="team-cadence-card" data-feat="claimsOps" style="display:none;">
         <div>
           <div class="rname">Team Cadences</div>
-          <div class="rdesc">Every teammate's follow-up cadence, side by side, so the team can compare and learn. Each cadence runs only on the businesses and city that person covers. You can change your own cadence on <b>My Account &rarr; Contact Frequency</b>; admins can change anyone's here.</div>
+          <div class="rdesc">Every teammate's follow-up cadence, side by side, so the team can compare and learn. Each cadence runs only on the IES files that person covers, and every account is automated by <b>one</b> teammate only: when two people with Automation on cover the same account, the one limited to that IES file runs it (otherwise the one who switched Automation on first) and the other stands down. A customer never hears from two people on two schedules, and no customer gets more automated emails in a week than the lowest weekly limit, however many invoices they have open. You can change your own cadence on <b>My Account &rarr; Contact Frequency</b>; admins can change anyone's here.</div>
           <div id="team-cadence-table" style="margin-top:12px;"></div>
         </div>
       </div>
@@ -2130,8 +2130,8 @@
   <div class="drawer">
     <div class="drawer-head"><h3>Edit access</h3><button class="close" onclick="closeEditAccess()">Close &times;</button></div>
     <div class="drawer-sub" id="access-sub">Choose the city and businesses this teammate can see. Everything on their dashboard - invoices, accounts, reports, cadence - follows this.</div>
-    <div class="form-row"><label>Business access</label><div id="access-dept-list" class="dept-access-list"></div></div>
-    <div class="form-row"><label>City access</label><div id="access-city-list" class="dept-access-list"></div></div>
+    <div class="form-row" id="access-dept-row"><label>Business access</label><div id="access-dept-list" class="dept-access-list"></div></div>
+    <div class="form-row" id="access-city-row"><label>City access</label><div id="access-city-list" class="dept-access-list"></div></div>
     <button class="btn-primary" onclick="submitEditAccess()">Save access</button>
   </div>
 </div>
@@ -3123,21 +3123,29 @@ function inviteRoleChanged() {
   const role = (document.getElementById('invite-role') || {}).value || 'employee';
   const row = document.getElementById('invite-office-row');
   if (row) row.style.display = (role === 'admin' || claimsOps()) ? 'none' : '';
+  // Revolve pack: a teammate is limited by IES file only (no business list).
   const drow = document.getElementById('invite-dept-row');
-  if (drow) drow.style.display = (claimsOps() && role !== 'admin') ? '' : 'none';
+  if (drow) drow.style.display = 'none';
   const crow = document.getElementById('invite-city-row');
   if (crow) crow.style.display = (claimsOps() && role !== 'admin') ? '' : 'none';
+  const clab = crow ? crow.querySelector('label') : null; if (clab) clab.textContent = claimsOps() ? 'IES file access' : 'City access';
+  const chint = crow ? crow.querySelector('.hint') : null; if (chint) chint.textContent = claimsOps() ? 'Leave "All IES files" on for someone who works every file, or tick only the IES files this person works. Everything on their dashboard - invoices, accounts, credits, charts, reports, exports and their cadence - is limited to those files.' : 'Leave "All cities" on, or tick each city this person works.';
 }
 // The company's businesses as a checkbox list. "All businesses" on means no
 // limit; ticking any business turns it off. `selected` = null for all.
 // Cities as a checklist, alphabetical by name. Same toggles and reader as
 // the business list ("All cities" = no limit).
+// Revolve pack: access is by IES company file (Greg: a teammate is only
+// differentiated by the IES integrations they work), so the lists, pills and
+// hints say "IES file" and name each file; standard workspaces keep cities.
+function accessCityWord(plural){ return claimsOps() ? (plural ? 'IES files' : 'IES file') : (plural ? 'cities' : 'city'); }
+function accessCityLabel(k){ const om = inviteOfficeMap(); return claimsOps() ? (fileLabel(k) || om[k] || k) : (om[k] || k); }
 function cityAccessListHTML(selected){
   const om = inviteOfficeMap();
-  const keys = Object.keys(om).sort(function(a, b){ return String(om[a]).localeCompare(String(om[b])); });
+  const keys = Object.keys(om).sort(function(a, b){ return String(accessCityLabel(a)).localeCompare(String(accessCityLabel(b))); });
   const isAll = !selected || !selected.length;
-  return '<label class="all"><input type="checkbox" data-all="1" ' + (isAll ? 'checked' : '') + ' onchange="deptAccessToggleAll(this)"> All cities</label>' +
-    keys.map(function(k){ return '<label><input type="checkbox" value="' + hEsc(k) + '" ' + (!isAll && selected.indexOf(k) !== -1 ? 'checked' : '') + ' onchange="deptAccessToggleOne(this)"> ' + hEsc(om[k]) + '</label>'; }).join('');
+  return '<label class="all"><input type="checkbox" data-all="1" ' + (isAll ? 'checked' : '') + ' onchange="deptAccessToggleAll(this)"> All ' + accessCityWord(true) + '</label>' +
+    keys.map(function(k){ return '<label><input type="checkbox" value="' + hEsc(k) + '" ' + (!isAll && selected.indexOf(k) !== -1 ? 'checked' : '') + ' onchange="deptAccessToggleOne(this)"> ' + hEsc(accessCityLabel(k)) + '</label>'; }).join('');
 }
 function deptAccessListHTML(idPrefix, selected){
   const all = (window.__me && window.__me.allDepartments) || DEPARTMENT_LABELS || {};
@@ -3166,12 +3174,12 @@ function deptAccessRead(list){
   return keys.length ? keys : null;
 }
 function accessLabelHTML(m){
-  if (m.role === 'admin') return '<span class="access-pill">All cities</span><span class="access-pill">All businesses</span>';
-  const om = inviteOfficeMap();
+  if (m.role === 'admin') return '<span class="access-pill">All ' + accessCityWord(true) + '</span>' + (claimsOps() ? '' : '<span class="access-pill">All businesses</span>');
   const all = (window.__me && window.__me.allDepartments) || DEPARTMENT_LABELS || {};
   const cityKeys = (m.offices && m.offices.length) ? m.offices : (m.office ? [m.office] : null);
-  const cities = cityKeys ? cityKeys.map(function(k){ return '<span class="access-pill">' + hEsc(om[k] || k) + '</span>'; }).join('') : '<span class="access-pill">All cities</span>';
-  const depts = (m.departments && m.departments.length) ? m.departments.map(function(k){ return '<span class="access-pill">' + hEsc(all[k] || k) + '</span>'; }).join('') : '<span class="access-pill">All businesses</span>';
+  const cities = cityKeys ? cityKeys.map(function(k){ return '<span class="access-pill">' + hEsc(accessCityLabel(k)) + '</span>'; }).join('') : '<span class="access-pill">All ' + accessCityWord(true) + '</span>';
+  // Revolve pack: access is by IES file only, so a business limit is only shown when one was set.
+  const depts = (m.departments && m.departments.length) ? m.departments.map(function(k){ return '<span class="access-pill">' + hEsc(all[k] || k) + '</span>'; }).join('') : (claimsOps() ? '' : '<span class="access-pill">All businesses</span>');
   return cities + depts;
 }
 async function submitInviteTeamMember() {
@@ -3231,8 +3239,11 @@ async function openEditAccess(id){
   try { const res = await fetch('/api/team', { credentials: 'include' }); const d = await res.json(); m = ((d && d.team) || []).find(function(x){ return String(x.id) === String(id); }); } catch (e) {}
   if (!m) { showToast('Could not load that teammate.'); return; }
   __accessEditingId = id;
-  const sub = document.getElementById('access-sub'); if (sub) sub.textContent = (m.full_name || m.email) + ' - choose the city and businesses they can see. Their invoices, accounts, reports and cadence follow this.';
+  const sub = document.getElementById('access-sub'); if (sub) sub.textContent = (m.full_name || m.email) + (claimsOps() ? ' - tick the IES files they work. Everything on their dashboard (invoices, accounts, credits, charts, reports, exports and their cadence) is limited to those files.' : ' - choose the city and businesses they can see. Their invoices, accounts, reports and cadence follow this.');
   const dl = document.getElementById('access-dept-list'); if (dl) dl.innerHTML = deptAccessListHTML('access', m.departments || null);
+  // Revolve pack: access is by IES file only; the business list stays hidden (an existing business limit is still kept and saved as is).
+  const drow = document.getElementById('access-dept-row'); if (drow) drow.style.display = claimsOps() ? 'none' : '';
+  const crow = document.getElementById('access-city-row'); const clab = crow ? crow.querySelector('label') : null; if (clab) clab.textContent = claimsOps() ? 'IES file access' : 'City access';
   const cl = document.getElementById('access-city-list'); if (cl) cl.innerHTML = cityAccessListHTML(m.offices || (m.office ? [m.office] : null));
   const ov = document.getElementById('overlay-access'); if (ov) ov.classList.add('open');
 }
@@ -3523,6 +3534,12 @@ async function loadRealAccountsNow(){
         return;
       }
       pmark('accounts-headers');
+      // The server handed over the last copy it had built while it rebuilds
+      // the current one in the background: show it now, ask again shortly.
+      if (res.headers && res.headers.get('X-Accounts-Cache') === 'stale') {
+        clearTimeout(window.__staleAccountsTimer);
+        window.__staleAccountsTimer = setTimeout(function(){ try { requestAccountsRefresh(); } catch (e) {} }, 15000);
+      }
       const data = await res.json(); pmark('accounts-parsed');
       const list = Array.isArray(data.accounts) ? data.accounts : [];
       if (!list.length && !data.ok) { if (window.__CLMS_REAL) showLoadFailure("We couldn't load your accounts just now" + (data.error ? ': ' + data.error : '.')); return; }
@@ -9188,7 +9205,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
       __teamCadence = d.team || [];
       const rows = __teamCadence.map(function(t){
         const days = (t.contactDays || []).join(' \u00b7 ') || '\u2014';
-        const scope = (t.officeLabel || 'All cities') + ' \u00b7 ' + (t.departmentLabels || []).join(', ');
+        const scope = (t.officeLabel || ('All ' + accessCityWord(true))) + (claimsOps() && !(t.departmentLabels || []).length ? '' : ' \u00b7 ' + (t.departmentLabels || []).join(', '));
         return '<tr data-user="' + hEsc(t.userId) + '">' +
           '<td style="padding:7px 8px;border-bottom:1px solid #E5E7EB;"><b>' + hEsc(t.name) + '</b>' + (t.isSelf ? ' <span class="access-pill">You</span>' : '') + '<div style="font-size:11.5px;color:var(--slate);text-transform:capitalize;">' + hEsc(t.role) + '</div></td>' +
           '<td style="padding:7px 8px;border-bottom:1px solid #E5E7EB;font-size:12px;">' + hEsc(scope) + '</td>' +
@@ -9211,7 +9228,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
     const inp = function(id, val, w, ph){ return '<input id="' + id + '" value="' + hEsc(val == null ? '' : val) + '" placeholder="' + (ph || '') + '" style="width:' + w + 'px;font:inherit;font-size:12px;padding:3px 6px;border:1px solid var(--line);border-radius:6px;">'; };
     row.innerHTML = '<td colspan="8" style="padding:10px 8px;border-bottom:1px solid #E5E7EB;background:#FAFAF7;">' +
       '<div style="display:flex;flex-wrap:wrap;gap:10px 18px;align-items:flex-end;">' +
-        '<div><b>' + hEsc(t.name) + '</b><div style="font-size:11.5px;color:var(--slate);">' + hEsc((t.officeLabel || 'All cities') + ' \u00b7 ' + (t.departmentLabels || []).join(', ')) + '</div></div>' +
+        '<div><b>' + hEsc(t.name) + '</b><div style="font-size:11.5px;color:var(--slate);">' + hEsc(((t.offices && t.offices.length) ? t.offices.map(accessCityLabel).join(', ') : (claimsOps() ? 'All IES files' : (t.officeLabel || 'All cities'))) + (claimsOps() && !(t.departmentLabels || []).length ? '' : ' \u00b7 ' + (t.departmentLabels || []).join(', '))) + '</div></div>' +
         '<label style="font-size:11.5px;color:var(--slate);">Follow-up days<br>' + inp('tc-days', (t.contactDays || []).join(', '), 170, '1, 3, 5, 7, 10, 15, 25') + '</label>' +
         '<label style="font-size:11.5px;color:var(--slate);">Demand letter day<br>' + inp('tc-demand', t.demandLetterDay, 70, '30') + '</label>' +
         '<label style="font-size:11.5px;color:var(--slate);">NOIL day<br>' + inp('tc-noil', t.noilDay, 70, '40') + '</label>' +
