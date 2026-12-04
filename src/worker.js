@@ -4850,17 +4850,24 @@ const d = l.SalesItemLineDetail || {};
 return { item: (d.ItemRef && d.ItemRef.name) || '', description: String(l.Description || '').trim(), qty: d.Qty, rate: d.UnitPrice, amount: l.Amount };
 });
 }
+// "N/A", "none", "-" and the like are not values.
+function qboBlankish(v) { return !v || /^\s*(?:p\.?o\.?\s*#?\s*)?(?:n\/?a|none|null|tbd|-+|\?+)\s*$/i.test(String(v)); }
 function qboPoNumber(inv) {
-return qboCustomField(inv, /\bp\.?\s?o\.?\b|purchase\s*order/i) || (inv.PONumber ? String(inv.PONumber).trim() : null) || null;
+let v = qboCustomField(inv, /\bp\.?\s?o\.?\b|purchase\s*order/i) || (inv.PONumber ? String(inv.PONumber).trim() : null) || null;
+if (qboBlankish(v)) return null;
+v = String(v).replace(/^\s*p\.?o\.?\s*(?:#|:|\s)\s*/i, '').trim();
+return v && !qboBlankish(v) ? v.slice(0, 80) : null;
 }
 function qboUnitNumber(inv) {
 const cf = qboCustomField(inv, /\bunit\b|\bapt\b|apartment|\bsuite\b|\bbldg\b|building/i);
 // Revolve types "1335: Trash" (unit, then the service) into the field: keep
 // the unit itself.
-if (cf) { const m = cf.match(/^\s*(?:unit|apt\.?|#)?\s*#?\s*([A-Za-z0-9][A-Za-z0-9\-\/]{0,11})\s*(?::|$|\s-)/i); return (m ? m[1] : cf).slice(0, 80); }
+if (cf && !qboBlankish(cf)) { const m = cf.match(/^\s*(?:unit|apt\.?|#)?\s*#?\s*([A-Za-z0-9][A-Za-z0-9\-\/]{0,11})\s*(?::|$|\s-)/i); return (m ? m[1] : cf).slice(0, 80); }
 const hay = [inv.CustomerMemo && inv.CustomerMemo.value].concat(qboInvoiceLines(inv).map(function (l) { return l.description; })).filter(Boolean).join(' \n ');
-const m = hay.match(/\b(?:unit|apt\.?|apartment|suite|ste\.?)\s*#?\s*([A-Za-z0-9][A-Za-z0-9\-\/]{0,11})\b/i);
-return m ? m[1] : null;
+// "Unit 1204", "Apt #3B", "Suite 200" - never the "units" in "454 units".
+const m = hay.match(/\b(?:unit|apt\.?|apartment|suite|ste\.?)\b\s*#?\s*([A-Za-z0-9][A-Za-z0-9\-\/]{0,11})\b/i);
+// A unit has a digit in it (204, 12B, D25, 1-305) - "Unit Repair" is not one.
+return m && /\d/.test(m[1]) && !qboBlankish(m[1]) ? m[1] : null;
 }
 function qboWorkDescription(inv) {
 const lines = qboInvoiceLines(inv).map(function (l) {
