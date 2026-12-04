@@ -238,6 +238,8 @@
   .badge.sensitive{background:#5B2A86;color:#fff;border:1px solid #4A2070;letter-spacing:0.04em;}
   .badge.baddebt{background:#3F3F3F;color:#fff;border:1px solid #2A2A2A;letter-spacing:0.04em;}
   .badge.credit{background:#EAF0FA;color:#2B4C7E;border:1px solid #CDDBF0;}
+  /* A reply that came in on the account-statement thread (Outreach via Accounts). */
+  .badge.stmt-reply{background:#DFEEE9;color:#1F5F52;border:1px solid #9FD0C2;letter-spacing:0.03em;white-space:nowrap;}
   .chip.chip-sens.active{background:#5B2A86;border-color:#5B2A86;color:#fff;}
   .chip.chip-legal.active{background:#B42318;border-color:#912018;color:#fff;}
   .sens-box{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);margin:10px 0;font-size:13px;}
@@ -1285,7 +1287,7 @@
       <div class="section-head" style="margin-top:22px;"><h2>Received</h2>
         <div class="toolbar" id="responses-tools">
           <input class="search" id="resp-search" type="search" name="responses-search" placeholder="Search account or reply\u2026" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" readonly onfocus="this.removeAttribute('readonly')" onpointerdown="this.removeAttribute('readonly')" oninput="setRespFilter('search', this.value)">
-          <select class="sort" id="resp-type" onchange="setRespFilter('type', this.value)" title="In response to"><option value="all">In response to: All</option><option value="Follow-Up">Follow-Up</option><option value="Demand Letter">Demand Letter</option><option value="NOIL">NOIL</option></select>
+          <select class="sort" id="resp-type" onchange="setRespFilter('type', this.value)" title="In response to"><option value="all">In response to: All</option><option value="Follow-Up">Follow-Up</option><option value="Account statement (Outreach via Accounts)" data-feat="claimsOps" hidden disabled>Account statement</option><option value="Demand Letter">Demand Letter</option><option value="NOIL">NOIL</option></select>
           <select class="sort" id="resp-status" onchange="setRespFilter('status', this.value)" title="Job status"><option value="all">Job status: All</option></select>
           <label class="sheet-date" title="Received between"><span>Received</span><input type="date" id="resp-from" onchange="setRespFilter('from', this.value)"><span>to</span><input type="date" id="resp-to" onchange="setRespFilter('to', this.value)"></label>
           <select class="sort" id="resp-sort" onchange="setRespFilter('sort', this.value)" title="Order">
@@ -3645,6 +3647,7 @@ async function loadRealAccountsNow(){
           portalUploadedAt: a.portalUploadedAt || null,
           portalUploadedBy: a.portalUploadedBy || null,
           cadenceProfile: a.cadenceProfile || null,
+          cadenceDays: a.cadenceDays || null,
           statementEmail: a.statementEmail || null,
           meta: a.meta || CATEGORY_LABELS[catKey],
           contact: a.contact || contactLabel,
@@ -3694,6 +3697,7 @@ async function loadRealAccountsNow(){
           lastContact: dayOnly(a.lastContact),
           responded: a.responded || 'none',
           responseSummary: a.responseSummary || '',
+          responseKind: a.responseKind || null,
           projectedPaymentDate: dayOnly(a.projectedPaymentDate) || projected,
           lastDayOnSite: dayOnly(a.lastDayOnSite),
           lastOnSiteDate: dayOnly(a.lastDayOnSite) || dayOnly(a.invoicedDate),
@@ -3884,7 +3888,7 @@ async function loadRealAccountsNow(){
         .filter(function(i){ return i.responded === 'replied' && i.responseSummary; })
         .map(function(i){ return { invoiceId: i.id, invoiceName: i.name, amount: i.amount,
           receivedAt: i.lastContact ? fmtDate(i.lastContact) : '\u2014', receivedTs: i.lastContact || null,
-          inResponseTo: lastSentType[i.id] || 'Follow-Up', summary: i.responseSummary, jobStatus: i.jobStatus, source: 'crm' }; })
+          inResponseTo: i.responseKind === 'statement' ? 'Account statement (Outreach via Accounts)' : (lastSentType[i.id] || 'Follow-Up'), viaStatement: i.responseKind === 'statement', summary: i.responseSummary, jobStatus: i.jobStatus, source: 'crm' }; })
         .sort(function(a, b){ return String(b.receivedTs || '') < String(a.receivedTs || '') ? -1 : (String(b.receivedTs || '') > String(a.receivedTs || '') ? 1 : 0); });
       state.paymentsLog = paymentsLog;
       if (typeof saveState === 'function') saveState();
@@ -3900,7 +3904,7 @@ async function loadRealAccountsNow(){
         try {
           let h = 0, n = 0;
           const mix = function(str){ str = String(str == null ? '' : str); for (let i = 0; i < str.length; i++) { h = (h * 31 + str.charCodeAt(i)) | 0; } n++; };
-          (inv || []).forEach(function(a){ mix(a.id); mix(a.name); mix(a.amount); mix(a.amountPaid); mix(a.jobStatus); mix(a.contact); mix(a.contactEmail); mix(a.lastContact); mix(a.lastFollowUpAt); mix(a.lastUpdatedAtDay); mix(a.escalated); mix(a.sensitive); mix(a.doNotContact); mix(a.claimStatus); mix(a.currentlyWith); mix(a.projectedPaymentDate); mix(a.lastDayOnSite); mix(a.noilSentAt); mix(a.demandLetterSentAt); mix(a.lienFiled); mix(a.note); mix(a.followups && a.followups.length); mix(a.activity && a.activity.length); mix(a.documents && a.documents.length); mix(a.cadenceSent); mix(a.needsAttention); });
+          (inv || []).forEach(function(a){ mix(a.id); mix(a.name); mix(a.amount); mix(a.amountPaid); mix(a.jobStatus); mix(a.contact); mix(a.contactEmail); mix(a.lastContact); mix(a.lastFollowUpAt); mix(a.lastUpdatedAtDay); mix(a.escalated); mix(a.sensitive); mix(a.doNotContact); mix(a.claimStatus); mix(a.currentlyWith); mix(a.projectedPaymentDate); mix(a.lastDayOnSite); mix(a.noilSentAt); mix(a.demandLetterSentAt); mix(a.lienFiled); mix(a.note); mix(a.followups && a.followups.length); mix(a.activity && a.activity.length); mix(a.documents && a.documents.length); mix(a.cadenceSent); mix(a.needsAttention); mix(a.responded); mix(a.responseKind); mix(a.cadenceProfile); mix(a.cadenceDays); mix(a.statementEmail); mix(a.portalUploadedAt); });
           (pays || []).forEach(function(p){ mix(p.id || p.paymentId); mix(p.amount); mix(p.paidDate || p.date); });
           (comms || []).forEach(function(c){ mix(c.id); mix(c.sentAt); });
           (resps || []).forEach(function(r){ mix(r.id); mix(r.receivedAt); });
@@ -5523,8 +5527,10 @@ function todoRowHTML(item, num, priority){
     return `<span class="sf-tag">${sysLabel()}</span>${latest.text}<span class="su-ts">${latest.ts}</span>`;
   }
 
+  function repliedViaStatement(inv){ return !!(inv && inv.responded === 'replied' && inv.responseKind === 'statement'); }
+  function statementReplyPill(inv, small){ return repliedViaStatement(inv) ? '<span class="badge stmt-reply" title="This reply came in on the account statement thread (Outreach via Accounts). It is recorded on every invoice that statement covered.">' + (small ? 'Reply to account statement' : 'Reply to account statement outreach') + '</span>' : ''; }
   function respondedLabel(inv){
-    if(inv.responded === 'replied') return 'Yes';
+    if(inv.responded === 'replied') return repliedViaStatement(inv) ? 'Yes \u00b7 to account statement' : 'Yes';
     if(inv.responded === 'opened') return 'Opened, no reply';
     if(inv.responded === 'sent') return 'No response yet';
     return '\u2014';
@@ -5577,7 +5583,7 @@ function todoRowHTML(item, num, priority){
         <td>${inv.lastContact ? fmtDate(inv.lastContact) + fromAccountsBadge(inv) : '\u2014'}</td>
         <td><span class="status-pill ${respondedPillClass(inv)}">${respondedLabel(inv)}</span>${followUpBadgeHTML(inv) ? '<div class="esc-row esc-cell">' + followUpBadgeHTML(inv) + '</div>' : ''}</td>
         ${claimsOps() ? '<td>' + claimStatusSelectHTML(inv) + '</td>' : ''}
-        <td class="tracker-text qb-notes resp-cell" title="${hEsc(inv.responseSummary || '')}"><div class="resp-wrap">${inv.responseSummary ? '<div class="clamp">' + hEsc(inv.responseSummary) + '</div>' : '<span class="none">No reply yet</span>'}<button class="btn-small reply-btn" onclick="openReplyBox(${inv.id})" title="Paste the email you received \u2014 clAIms summarizes it here">${inv.responseSummary ? 'Log another reply' : 'Log reply'}</button></div></td>
+        <td class="tracker-text qb-notes resp-cell" title="${hEsc(inv.responseSummary || '')}"><div class="resp-wrap">${inv.responseSummary ? statementReplyPill(inv, true) + '<div class="clamp">' + hEsc(inv.responseSummary) + '</div>' : '<span class="none">No reply yet</span>'}<button class="btn-small reply-btn" onclick="openReplyBox(${inv.id})" title="Paste the email you received \u2014 clAIms summarizes it here">${inv.responseSummary ? 'Log another reply' : 'Log reply'}</button></div></td>
         <td class="tracker-text"><textarea rows="2" placeholder="Notes\u2026" onchange="setTrackerText(${inv.id}, 'note', this.value)">${hEsc(inv.note || '')}</textarea></td>
         <td class="note-time" id="note-stamp-${inv.id}">${noteStampHTML(inv, 'cell')}</td>
         <td>${lastFollowUpHTML(inv)}</td>
@@ -6723,7 +6729,7 @@ function todoRowHTML(item, num, priority){
               <td>${acctLink(r.invoiceId, r.invoiceName)}</td>
               <td class="amt">$${r.amount.toLocaleString(undefined,{minimumFractionDigits:2})}</td>
               <td>${r.receivedAt}</td>
-              <td>${r.inResponseTo}</td>
+              <td>${r.viaStatement ? '<span class="badge stmt-reply">Reply to account statement</span><div style="font-size:11px;color:var(--slate);margin-top:2px;">Outreach via Accounts</div>' : r.inResponseTo}</td>
               <td><span class="badge sfstatus"><span class="sfdot"></span>${STATUS_LABELS[r.jobStatus] || r.jobStatus}</span></td>
               <td class="resp-summary">${r.summary}</td>
               <td style="white-space:nowrap;"><button class="btn-small" onclick="openResponseSeen(${JSON.stringify(r.invoiceId)})" title="Read the most recent response received on this account">See Response</button></td>
@@ -6991,18 +6997,51 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     const money = function(n){ return '$' + Number(n || 0).toLocaleString(undefined,{minimumFractionDigits:2, maximumFractionDigits:2}); };
     return `\n- Unapplied payment / credit on this customer's account in our books: ${money(c)}. Mention it in one sentence: once it is applied the remaining balance would be ${money(Math.max(0, Number(openTotal || 0) - c))}, and ask them to reply if they want it applied to a specific invoice. (This note is for the email only; it is not on the PDF.)`;
   }
-  const CADENCE_PROFILE_LABELS = { '': 'Team cadence (weekly)', standard: 'Standard (weekly)', firm: 'Firm (every 3 days)', gentle: 'Gentle (every 2 weeks)', monthly: 'Monthly', paused: 'Paused' };
+  const CADENCE_PROFILE_LABELS = { '': 'Team cadence (weekly)', standard: 'Standard (weekly)', firm: 'Firm (every 3 days)', gentle: 'Gentle (every 2 weeks)', monthly: 'Monthly', custom: 'Custom\u2026', paused: 'Paused' };
+  function cadenceProfileText(inv){ const k = String((inv && inv.cadenceProfile) || ''); if (k === 'custom') { const n = Number(inv.cadenceDays); return 'Custom' + (n >= 1 ? ' (every ' + n + ' day' + (n === 1 ? '' : 's') + ')' : ''); } return CADENCE_PROFILE_LABELS[k] || 'Team cadence'; }
   function cadenceProfileSelect(inv, scope){
     const cur = String(inv.cadenceProfile || '');
+    const sc = JSON.stringify(scope || 'invoice'); const id = JSON.stringify(inv.id);
     const opts = Object.keys(CADENCE_PROFILE_LABELS).map(function(k){ return '<option value="' + k + '"' + (k === cur ? ' selected' : '') + '>' + CADENCE_PROFILE_LABELS[k] + '</option>'; }).join('');
-    return '<select class="cad-select" title="How often automated outreach repeats for this ' + (scope === 'account' ? 'account' : 'invoice') + '" onclick="event.stopPropagation()" onchange="event.stopPropagation();setCadenceProfile(' + JSON.stringify(inv.id) + ', this.value, ' + JSON.stringify(scope || 'invoice') + ')" style="font-size:11px;padding:2px 4px;border:1px solid var(--line);border-radius:6px;background:#fff;max-width:150px;">' + opts + '</select>';
+    const days = Number(inv.cadenceDays) >= 1 ? Number(inv.cadenceDays) : '';
+    // Custom: a number box for the interval sits next to the select.
+    const custom = cur === 'custom'
+      ? '<span style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--slate);white-space:nowrap;">every <input type="number" min="1" max="365" step="1" value="' + days + '" placeholder="7" title="Days between automated touches (1-365)" onclick="event.stopPropagation()" onkeydown="if(event.key===\'Enter\'){event.preventDefault();this.blur();}" onchange="event.stopPropagation();setCadenceDays(' + id + ', this.value, ' + sc + ')" style="width:52px;font-size:11px;padding:2px 4px;border:1px solid var(--line);border-radius:6px;background:#fff;"> days</span>'
+      : '';
+    return '<span class="cad-wrap" data-cad-id="' + hEsc(String(inv.id)) + '" data-cad-scope="' + hEsc(scope || 'invoice') + '" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+      '<select class="cad-select" title="How often automated outreach repeats for this ' + (scope === 'account' ? 'account' : 'invoice') + '" onclick="event.stopPropagation()" onchange="event.stopPropagation();setCadenceProfile(' + id + ', this.value, ' + sc + ')" style="font-size:11px;padding:2px 4px;border:1px solid var(--line);border-radius:6px;background:#fff;max-width:150px;">' + opts + '</select>' + custom + '</span>';
+  }
+  // Redraw every cadence control for these invoices in place (queue rows,
+  // drawer tile, Accounts panel) without re-rendering whole tabs.
+  function refreshCadenceControls(targets){
+    const ids = {}; (targets || []).forEach(function(t){ ids[String(t.id)] = t; });
+    document.querySelectorAll('.cad-wrap').forEach(function(el){
+      const t = ids[el.getAttribute('data-cad-id')]; if(!t) return;
+      const scope = el.getAttribute('data-cad-scope') || 'invoice';
+      const tmp = document.createElement('div'); tmp.innerHTML = cadenceProfileSelect(t, scope); el.replaceWith(tmp.firstChild);
+    });
+  }
+  function cadenceTargets(inv, scope){
+    return scope === 'account' ? state.invoices.filter(function(i){ return acctKey(i.qboParent || i.customerName || i.name) === acctKey(inv.qboParent || inv.customerName || inv.name); }) : [inv];
   }
   // One invoice, or every invoice on the account (same customer / parent).
   async function setCadenceProfile(id, value, scope){
     const inv = findInv(id); if(!inv) return;
-    const targets = scope === 'account' ? state.invoices.filter(function(i){ return acctKey(i.qboParent || i.customerName || i.name) === acctKey(inv.qboParent || inv.customerName || inv.name); }) : [inv];
-    for (const t of targets) { t.cadenceProfile = value || null; await persistInvoice(t, ['cadenceProfile']); }
-    showToast((CADENCE_PROFILE_LABELS[value] || 'Team cadence') + ' set on ' + (targets.length === 1 ? 'this invoice' : targets.length + ' invoices on this account') + '.');
+    const targets = cadenceTargets(inv, scope);
+    const days = value === 'custom' ? (Number(inv.cadenceDays) >= 1 ? Number(inv.cadenceDays) : 7) : null;
+    for (const t of targets) { t.cadenceProfile = value || null; if (value === 'custom' && !(Number(t.cadenceDays) >= 1)) t.cadenceDays = days; await persistInvoice(t, value === 'custom' ? ['cadenceProfile', 'cadenceDays'] : ['cadenceProfile']); }
+    refreshCadenceControls(targets);
+    if (value === 'custom') { const box = document.querySelector('.cad-wrap[data-cad-id="' + CSS.escape(String(inv.id)) + '"] input[type=number]'); if (box) { box.focus(); box.select(); } }
+    showToast(cadenceProfileText(inv) + ' set on ' + (targets.length === 1 ? 'this invoice' : targets.length + ' invoices on this account') + (value === 'custom' ? ' - type the number of days.' : '.'));
+  }
+  async function setCadenceDays(id, value, scope){
+    const inv = findInv(id); if(!inv) return;
+    const n = Math.round(Number(value));
+    if (!(n >= 1 && n <= 365)) { showToast('Enter a number of days from 1 to 365.'); refreshCadenceControls([inv]); return; }
+    const targets = cadenceTargets(inv, scope);
+    for (const t of targets) { t.cadenceProfile = 'custom'; t.cadenceDays = n; await persistInvoice(t, ['cadenceProfile', 'cadenceDays']); }
+    refreshCadenceControls(targets);
+    showToast('Custom cadence: every ' + n + ' day' + (n === 1 ? '' : 's') + ' on ' + (targets.length === 1 ? 'this invoice' : targets.length + ' invoices on this account') + '.');
   }
   // The account's statement email: where every statement outreach after the
   // first invoice email goes (usually the property manager or client contact).
@@ -7390,7 +7429,7 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
         '<input type="email" value="' + hEsc(se) + '" placeholder="Property manager / client email" onchange="setStatementEmail(' + JSON.stringify(first.id) + ', this.value)" style="width:100%;font-size:12px;padding:5px 7px;border:1px solid var(--line);border-radius:6px;">' +
         '<div style="font-size:11px;color:var(--slate-soft);margin-top:4px;">First outreach is each invoice on its own (IES PDF attached) to the invoice contact; every follow-up is the account statement to this address.' + (se ? '' : ' Empty: statements go to the invoice contact.') + '</div></div>' +
         '<div style="min-width:200px;"><div class="l" style="font-size:10px;letter-spacing:1px;text-transform:uppercase;color:var(--slate-soft);margin-bottom:4px;">Cadence · whole account</div>' +
-        cadenceProfileSelect(Object.assign({}, first, { cadenceProfile: mixed ? '' : pk[0] }), 'account') +
+        cadenceProfileSelect(Object.assign({}, first, { cadenceProfile: mixed ? '' : pk[0], cadenceDays: first.cadenceDays }), 'account') +
         '<div style="font-size:11px;color:var(--slate-soft);margin-top:4px;">' + (mixed ? 'Invoices on this account use different cadences; picking one here applies it to all ' + g.invoices.length + '.' : 'Applies to all ' + g.invoices.length + ' invoice' + (g.invoices.length === 1 ? '' : 's') + ' on this account.') + '</div></div>' +
         '</div>';
     })();
@@ -8249,7 +8288,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
     // The account itself may carry a reply the log does not (a CRM sync that
     // landed before this tab loaded); surface it rather than showing nothing.
     if(!currentResponses.length && inv && inv.responded === 'replied' && inv.responseSummary){
-      currentResponses = [{ invoiceId: inv.id, invoiceName: inv.name, amount: inv.amount, receivedAt: inv.lastContact ? fmtDate(inv.lastContact) : '\u2014', receivedTs: inv.lastContact || null, inResponseTo: 'Follow-Up', summary: inv.responseSummary, jobStatus: inv.jobStatus, source: 'crm' }];
+      currentResponses = [{ invoiceId: inv.id, invoiceName: inv.name, amount: inv.amount, receivedAt: inv.lastContact ? fmtDate(inv.lastContact) : '\u2014', receivedTs: inv.lastContact || null, inResponseTo: repliedViaStatement(inv) ? 'Account statement (Outreach via Accounts)' : 'Follow-Up', viaStatement: repliedViaStatement(inv), summary: inv.responseSummary, jobStatus: inv.jobStatus, source: 'crm' }];
     }
     currentResponseIdx = 0;
     document.getElementById('resp-title').textContent = 'Response received \u2014 ' + ((inv && inv.name) || (currentResponses[0] && currentResponses[0].invoiceName) || 'Account');
@@ -8299,7 +8338,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
       '<div class="msg-head"><span class="msg-type">' + (currentResponseIdx === 0 ? 'Most recent response' : 'Earlier response') + '</span>' +
       '<span class="msg-when">Received ' + hEsc(r.receivedAt || '') + '</span></div>' +
       '<div class="msg-meta">' +
-        '<span>In response to</span><b>' + hEsc(r.inResponseTo || 'Follow-Up') + '</b>' +
+        '<span>In response to</span><b>' + hEsc(r.inResponseTo || 'Follow-Up') + (r.viaStatement ? ' <span class="badge stmt-reply">Reply to account statement</span>' : '') + '</b>' +
         '<span>Job status</span><b>' + hEsc(STATUS_LABELS[r.jobStatus] || r.jobStatus || '\u2014') + '</b>' +
         '<span>Source</span><b>' + hEsc(responseSourceLabel(r)) + '</b>' +
       '</div>' +
@@ -8680,7 +8719,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
       ((claimsOps() || a.unitNumber) ? tile('Unit #', a.unitNumber ? hEsc(a.unitNumber) : 'Not on the IES invoice', a.unitNumber ? '' : 'muted') : '') +
       ((claimsOps() || a.workDescription) ? tile('Work completed', a.workDescription ? ('<div style="font-weight:400;font-size:12px;white-space:pre-line;">' + hEsc(a.workDescription) + '</div>') : 'No line items on the IES invoice', a.workDescription ? '' : 'muted') : '') +
       tile('Vendor portal', '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:400;font-size:12px;"><input type="checkbox"' + (a.portalUploadedAt ? ' checked' : '') + ' onchange="setPortalUploaded(' + JSON.stringify(inv.id) + ', this.checked)"> ' + (a.portalUploadedAt ? ('Uploaded ' + hDate(a.portalUploadedAt) + (a.portalUploadedBy ? ' by ' + hEsc(a.portalUploadedBy) : '')) : 'Not uploaded (Vendor Cafe, Nexus, etc.)') + '</label>', a.portalUploadedAt ? '' : 'muted') +
-      (claimsOps() ? tile('Cadence', cadenceProfileSelect(Object.assign({}, inv, { cadenceProfile: a.cadenceProfile || inv.cadenceProfile || '' }), 'invoice') + '<div style="font-weight:400;font-size:11px;color:var(--slate-soft);margin-top:4px;">This invoice only · set for the whole account on the Accounts tab</div>') : '') +
+      (claimsOps() ? tile('Cadence', cadenceProfileSelect(Object.assign({}, inv, { cadenceProfile: a.cadenceProfile || inv.cadenceProfile || '', cadenceDays: a.cadenceDays || inv.cadenceDays || null }), 'invoice') + '<div style="font-weight:400;font-size:11px;color:var(--slate-soft);margin-top:4px;">This invoice only · set for the whole account on the Accounts tab</div>') : '') +
       (claimsOps() ? tile('Statement email', '<input type="email" value="' + hEsc(a.statementEmail || inv.statementEmail || '') + '" placeholder="Property manager / client email" onchange="setStatementEmail(' + JSON.stringify(inv.id) + ', this.value)" style="width:100%;font-size:12px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;"><div style="font-weight:400;font-size:11px;color:var(--slate-soft);margin-top:4px;">Where account statements go after the first invoice email · whole account</div>', (a.statementEmail || inv.statementEmail) ? '' : 'muted') : '') +
       tile('Last contact', a.lastContact ? (hDate(a.lastContact) + ' <span style="font-weight:400;color:var(--slate-soft);">(' + hDaysSince(a.lastContact) + 'd)</span>' + fromAccountsBadge(a)) : 'None yet', a.lastContact ? '' : 'muted', 'lastContact') +
       tile('Follow-ups sent', String(a.followUpCount || 0), '', 'followups') +
@@ -8707,7 +8746,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
       (claimsOps() ? tile('Claim status', inv.claimStatus ? hEsc(CLAIM_STATUS_LABELS[inv.claimStatus] || inv.claimStatus) : 'Not set', inv.claimStatus ? '' : 'muted', 'claimStatus') : '') +
       (claimsOps() ? tile('Sensitive customer', isSensitive(inv) ? ('Yes' + (inv.sensitiveScope === 'customer' ? ' · all invoices' : ' · this invoice') + (inv.sensitiveBy ? '<div style="font-weight:400;font-size:12px;">by ' + hEsc(inv.sensitiveBy) + '</div>' : '')) : 'No', isSensitive(inv) ? '' : 'muted', 'sensitive') : '') +
       tile('Escalated', a.escalated ? ('Yes' + (a.notifiedName ? (' · ' + hEsc(a.notifiedName)) : '')) : 'No', a.escalated ? '' : 'muted', 'escalated') +
-      tile('Last response', (a.responded && a.responded !== 'none' && a.responseSummary) ? hEsc(a.responseSummary) : 'None yet', (a.responded && a.responded !== 'none' && a.responseSummary) ? '' : 'muted', 'responseSummary');
+      tile('Last response', (a.responded && a.responded !== 'none' && a.responseSummary) ? ((a.responseKind === 'statement' ? '<div style="margin-bottom:4px;"><span class="badge stmt-reply">Reply to account statement outreach</span></div>' : '') + hEsc(a.responseSummary)) : 'None yet', (a.responded && a.responded !== 'none' && a.responseSummary) ? '' : 'muted', 'responseSummary');
     (function(){ const el = document.getElementById('hist-unapplied'); if (el) el.innerHTML = claimsOps() ? unappliedListHTML(a.customerName || (inv && inv.name)) : ''; })();
 
     const tl = data.timeline || [];
