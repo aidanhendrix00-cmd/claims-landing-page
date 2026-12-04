@@ -6396,7 +6396,7 @@ payer: 'payer',
 demandLetterSentAt: 'demand_letter_sent_at',
 lastFollowUpAt: 'last_follow_up_at',
 lastFollowUpBy: 'last_follow_up_by',
-lastFollowUpKind: 'last_follow_up_kind', portalUploaded: 'portal_uploaded_at', cadenceProfile: 'cadence_profile', statementEmail: 'statement_email', poNumber: 'po_number', unitNumber: 'unit_number', workDescription: 'work_description'
+lastFollowUpKind: 'last_follow_up_kind', portalUploaded: 'portal_uploaded_at', cadenceProfile: 'cadence_profile', cadenceDays: 'cadence_days', statementEmail: 'statement_email', poNumber: 'po_number', unitNumber: 'unit_number', workDescription: 'work_description'
 };
 
 // A day typed into a date box becomes noon UTC, so it reads as that same
@@ -6537,6 +6537,7 @@ patch.portal_uploaded_by = value ? String(user.full_name || user.email || '').sl
 return;
 }
 if (column === 'cadence_profile') { const v = String(value || '').trim().toLowerCase(); patch[column] = CADENCE_PROFILES[v] ? v : null; return; }
+if (column === 'cadence_days') { const n = Math.round(Number(value)); patch[column] = isFinite(n) && n >= 1 && n <= 365 ? n : null; return; }
 if (column === 'do_not_contact') {
 patch[column] = !!value;
 patch.do_not_contact_at = value ? new Date().toISOString() : null;
@@ -6550,6 +6551,8 @@ if (column === 'notified_at') { const d = new Date(value); patch[column] = isNaN
 patch[column] = String(value).trim().slice(0, LIMITS[column] || 500) || null;
 });
 if (!Object.keys(patch).length) return json({ ok: false, error: 'Nothing to update' }, 400);
+// A response typed by hand is about this invoice, not the account statement.
+if (Object.prototype.hasOwnProperty.call(patch, 'response_summary')) patch.response_kind = patch.response_summary ? 'invoice' : null;
 patch.updated_at = new Date().toISOString();
 await pgUpdate(env, 'accounts', 'id=' + pgEq(account.id), patch);
 // Flagging (or clearing) DO NOT CONTACT is a decision worth an audit trail:
@@ -7270,10 +7273,17 @@ standard: { label: 'Standard (weekly)', days: 7 },
 firm: { label: 'Firm (every 3 days)', days: 3 },
 gentle: { label: 'Gentle (every 2 weeks)', days: 14 },
 monthly: { label: 'Monthly', days: 30 },
+custom: { label: 'Custom (every N days)', days: null },
 paused: { label: 'Paused (no automated outreach)', days: 0 }
 };
 function cadenceProfileOf(account) { const k = String((account && account.cadence_profile) || '').toLowerCase(); return CADENCE_PROFILES[k] ? k : 'standard'; }
-function cadenceIntervalDays(account) { return CADENCE_PROFILES[cadenceProfileOf(account)].days || 7; }
+// 'custom' repeats every cadence_days days (1-365); without a usable number
+// it behaves like Standard.
+function cadenceIntervalDays(account) {
+const k = cadenceProfileOf(account);
+if (k === 'custom') { const n = Math.round(Number(account && account.cadence_days)); return isFinite(n) && n >= 1 && n <= 365 ? n : 7; }
+return CADENCE_PROFILES[k].days || 7;
+}
 const CADENCE_DEFAULTS = { enabled: false, require_review: true, max_per_week: 2, contact_days: [1, 3, 5, 7, 10, 15, 25], demand_letter_day: 30, noil_day: 40, quiet_start: '20:00', quiet_end: '08:00', time_zone: 'America/Chicago', sender_name: null, reply_to: null };
 async function handleCadenceSettingsGet(request, env) {
 const user = await getSessionUser(request, env);
@@ -8745,9 +8755,23 @@ const a = await pgSelectOne(env, 'accounts', 'id=' + pgEq(key.slice(4)) + '&tena
 return a ? [a] : [];
 }
 if (key.indexOf('acct:') === 0) {
+// A reply on the account-statement thread belongs to every invoice that
+// was on a statement to this customer; if none is on record (older data),
+// every open invoice of the customer.
 const ck = key.slice(5);
 const rows = await pgSelectAll(env, 'accounts', 'tenant_id=' + pgEq(thread.tenant_id) + '&status=in.(' + CADENCE_OPEN_STATUSES.join(',') + ')&select=*') || [];
-return rows.filter(function (a) { return customerKey(a.customer_name) === ck; });
+const mine = rows.filter(function (a) { return customerKey(a.customer_name) === ck; });
+if (!mine.length) return [];
+try {
+const ids = mine.map(function (a) { return a.id; });
+const onStmt = {}; let got = 0;
+for (let i = 0; i < ids.length; i += 200) {
+const comms = await pgSelect(env, 'invoice_comms', 'tenant_id=' + pgEq(thread.tenant_id) + '&kind=in.(manual_statement,statement)&status=eq.sent&account_id=in.(' + ids.slice(i, i + 200).join(',') + ')&select=account_id') || [];
+comms.forEach(function (c) { onStmt[String(c.account_id)] = 1; got++; });
+}
+if (got) return mine.filter(function (a) { return onStmt[String(a.id)]; });
+} catch (e) {}
+return mine;
 }
 return [];
 }
@@ -8763,11 +8787,19 @@ const when = new Date(msg.receivedAt);
 const day = isNaN(when.getTime()) ? new Date().toISOString().slice(0, 10) : when.toISOString().slice(0, 10);
 const result = await summarizeReplyText(env, text, accounts[0]);
 const fromLabel = String(msg.from || '').replace(/[<>]/g, '').trim();
+// A reply on the account thread answers the account-statement outreach
+// (Accounts tab); it is written on every invoice that statement covered,
+// each one individually, and flagged so the dashboard can show it as such.
+const viaStatement = String(thread.thread_key || '').indexOf('acct:') === 0;
+const invNos = accounts.map(function (a) { return a.invoice_number || ('#' + a.id); });
+const lead = viaStatement
+? 'Reply to account statement outreach (Accounts)' + (fromLabel ? ' from ' + fromLabel : '') + (msg.subject ? ' - "' + String(msg.subject).slice(0, 120) + '"' : '') + ' - covers ' + accounts.length + ' invoice' + (accounts.length === 1 ? '' : 's') + (accounts.length <= 12 ? ' (' + invNos.join(', ') + ')' : '')
+: 'Reply received' + (fromLabel ? ' from ' + fromLabel : '') + (msg.subject ? ' - "' + String(msg.subject).slice(0, 120) + '"' : '');
 for (const a of accounts) {
-await pgUpdate(env, 'accounts', 'id=' + pgEq(a.id), { response_summary: result.summary, responded: 'replied', last_contact: day, updated_at: new Date().toISOString() }).catch(function () {});
+await pgUpdate(env, 'accounts', 'id=' + pgEq(a.id), { response_summary: result.summary, responded: 'replied', response_kind: viaStatement ? 'statement' : 'invoice', last_contact: day, updated_at: new Date().toISOString() }).catch(function () {});
 await pgInsert(env, 'account_notes', { occurred_at: isNaN(when.getTime()) ? new Date().toISOString() : when.toISOString(), tenant_id: thread.tenant_id, account_id: a.id,
-body: ('Reply received' + (fromLabel ? ' from ' + fromLabel : '') + (msg.subject ? ' - "' + String(msg.subject).slice(0, 120) + '"' : '') + ':\n\n' + text).slice(0, 4000), author_name: 'clAIms inbox', source: 'reply' }).catch(function () {});
-await logAutomationActivity(env, thread.tenant_id, a, 'response', 'Reply received automatically' + (fromLabel ? ' from ' + fromLabel : '') + ' (' + mb.email + ' inbox): ' + result.summary);
+body: (lead + ':\n\n' + text).slice(0, 4000), author_name: 'clAIms inbox', source: 'reply' }).catch(function () {});
+await logAutomationActivity(env, thread.tenant_id, a, 'response', (viaStatement ? 'Reply to account statement outreach received' : 'Reply received automatically') + (fromLabel ? ' from ' + fromLabel : '') + ' (' + mb.email + ' inbox): ' + result.summary);
 }
 // The customer's message is now the latest on the thread, so the next send
 // replies to it and stays in the same conversation.
@@ -9276,7 +9308,7 @@ account: {
 id: a.id, customerName: a.customer_name, invoiceNumber: a.invoice_number || ('INV-' + (10000 + a.id)), claimNumber: a.claim_number, poNumber: a.po_number || null, unitNumber: a.unit_number || null, workDescription: a.work_description || null, portalUploadedAt: a.portal_uploaded_at || null, portalUploadedBy: a.portal_uploaded_by || null, cadenceProfile: a.cadence_profile || null, statementEmail: a.statement_email || null, qboParent: a.qbo_parent || null,
 amount: money(a.amount), paidAmount: money(a.paid_amount), paidAt: a.paid_at, status: a.status, invoicedAt: a.invoiced_at,
 payer: a.payer, contact: a.contact, contactEmail: a.contact_email, office: a.office, department: a.department, category: a.category,
-followUpCount: a.follow_up_count || 0, lastContact: a.last_contact, currentlyWith: a.currently_with, responded: a.responded, responseSummary: a.response_summary,
+followUpCount: a.follow_up_count || 0, lastContact: a.last_contact, currentlyWith: a.currently_with, responded: a.responded, responseSummary: a.response_summary, responseKind: a.response_kind || null, cadenceDays: a.cadence_days || null,
 waSent: !!a.wa_sent, waSignedAt: a.wa_signed_at, cosSent: !!a.cos_sent, cosSignedAt: a.cos_signed_at,
 demandLetterSentAt: a.demand_letter_sent_at, noilSentAt: a.noil_sent_at, lienFiled: !!a.lien_filed, pa: !!a.pa,
 escalated: !!a.escalated, notifiedName: a.notified_name, notifiedAt: a.notified_at,
@@ -9443,6 +9475,7 @@ workDescription: a.work_description || null,
 portalUploadedAt: a.portal_uploaded_at || null,
 portalUploadedBy: a.portal_uploaded_by || null,
 cadenceProfile: a.cadence_profile || null,
+cadenceDays: a.cadence_days || null,
 statementEmail: a.statement_email || null,
 amount: a.amount,
 invoicedDate: a.invoiced_at,
@@ -9473,6 +9506,7 @@ currentlyWith: a.currently_with,
 lastContact: a.last_contact,
 responded: a.responded,
 responseSummary: a.response_summary,
+responseKind: a.response_kind || null,
 docsComplete: !!a.docs_complete,
 cadenceSent: a.cadence_sent || {},
 contactInfo: a.contact_info || null,
@@ -12081,7 +12115,7 @@ const receivedAt = body.receivedAt ? new Date(body.receivedAt) : new Date();
 const when = isNaN(receivedAt.getTime()) ? new Date() : receivedAt;
 const contactDay = body.receivedAt && !isNaN(receivedAt.getTime()) ? when.toISOString().slice(0, 10) : clientDay(body.localDate, when);
 const result = await summarizeReplyText(env, text, account);
-await pgUpdate(env, 'accounts', 'id=' + pgEq(account.id), { response_summary: result.summary, responded: 'replied', last_contact: contactDay, updated_at: new Date().toISOString() });
+await pgUpdate(env, 'accounts', 'id=' + pgEq(account.id), { response_summary: result.summary, responded: 'replied', response_kind: 'invoice', last_contact: contactDay, updated_at: new Date().toISOString() });
 try {
 await pgInsert(env, 'account_notes', { occurred_at: when.toISOString(), tenant_id: user.tenant_id, account_id: account.id,
 body: ('Reply received' + (from ? ' from ' + from : '') + ':\n\n' + text).slice(0, 4000), author_name: user.full_name || user.email || 'Team member', source: 'reply' });
