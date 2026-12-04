@@ -132,6 +132,15 @@ function officesOverlap(a, b) {
   if (!x || !y) return true;
   return x.some(function (k) { return y.indexOf(k) !== -1; });
 }
+// Is an IES / QuickBooks company file (integration row) one this teammate
+// works? The file's invoices are filed under its office key and business, so
+// the same two limits decide: a scoped teammate only sees the files on their
+// access list, never the other files' names, credits or totals.
+function connInScope(user, conn) {
+  if (!user || user.role === 'admin') return true;
+  const label = qboConnOfficeLabel(conn);
+  return accountInScope(user, { office: officeSlugOf(label) || '', department: (conn.cfg && conn.cfg.department) || '' });
+}
 // PostgREST filter fragment ('&office=in.(...)&department=in.(...)') for the
 // accounts a user may see; '' for admins and unrestricted members.
 function accountScopeQuery(user) {
@@ -5463,9 +5472,11 @@ else await qboSaveConfig(env, conn, { parentsCursor: null, parentsAt: now, paren
 async function handleAccountsUnapplied(request, env) {
 const user = await getSessionUser(request, env);
 if (!user) return json({ ok: false }, 401);
-const rows = await pgSelectAll(env, 'unapplied_credits', 'tenant_id=' + pgEq(user.tenant_id) + '&select=*&order=customer_name.asc,txn_date.desc') || [];
+const allRows = await pgSelectAll(env, 'unapplied_credits', 'tenant_id=' + pgEq(user.tenant_id) + '&select=*&order=customer_name.asc,txn_date.desc') || [];
 const conns = await qboLoadConns(env, 'tenant_id=' + pgEq(user.tenant_id));
 const byConn = {}; for (const c of conns) byConn[String(c.id)] = c;
+// A teammate limited to certain IES files only gets the credits held in those files.
+const rows = user.role === 'admin' ? allRows : allRows.filter(function (r) { const c = byConn[String(r.integration_id)]; return c && connInScope(user, c); });
 const departments = resolveDepartments(user.tenant_departments);
 return json({ ok: true, rows: rows.map(function (r) {
 const c = byConn[String(r.integration_id)];
@@ -5738,7 +5749,7 @@ return redirectTo('/dashboard?qbo=connected');
 async function handleQuickBooksStatus(request, env, ctx) {
 const user = await getSessionUser(request, env);
 if (!user) return json({ ok: false }, 401);
-const conns = await qboLoadConns(env, 'tenant_id=' + pgEq(user.tenant_id));
+const conns = (await qboLoadConns(env, 'tenant_id=' + pgEq(user.tenant_id))).filter(function (c) { return connInScope(user, c); });
 const departments = resolveDepartments(user.tenant_departments);
 const canManage = user.role === 'admin' && canSelfServeIntegrations(user);
 const envNote = 'clAIms has switched to ' + (qboSandbox(env) ? 'sandbox' : 'live') + ' QuickBooks. Reconnect to link your ' + (qboSandbox(env) ? 'sandbox' : 'real') + ' QuickBooks company.';
@@ -6644,8 +6655,28 @@ claimBit +
 '</div>';
 }
 
-async function runCadenceForTenant(env, settings, now) {
-const summary = { tenantId: settings.tenant_id, considered: 0, sent: 0, held: 0, skipped: 0, failed: 0 };
+// One automated voice per account. When several teammates with automation on
+// can see the same account (two people on one IES file, or an admin whose
+// row covers the whole company), only one cadence runs for it: a teammate
+// scoped to that file beats an unscoped/admin row, and between equals the
+// row that was created first wins. The others yield, so a customer never
+// hears from two people on two different schedules.
+function cadenceScoped(owner) { return !!(owner && owner.role !== 'admin' && (userOffices(owner) || userDepartments(owner))); }
+function cadenceYieldsTo(settings, me, peers, account) {
+  if (!peers || !peers.rows) return false;
+  const meScoped = cadenceScoped(me);
+  for (const r of peers.rows) {
+    if (!r.enabled || String(r.tenant_id) !== String(settings.tenant_id) || String(r.id) === String(settings.id)) continue;
+    const o = peers.owners[String(r.id)];
+    if (!o || !accountInScope(o, account)) continue;
+    const rivalScoped = cadenceScoped(o);
+    if (rivalScoped && !meScoped) return true;
+    if (rivalScoped === meScoped && Number(r.id) < Number(settings.id)) return true;
+  }
+  return false;
+}
+async function runCadenceForTenant(env, settings, now, peers) {
+const summary = { tenantId: settings.tenant_id, considered: 0, sent: 0, held: 0, skipped: 0, failed: 0, yielded: 0 };
 if (!settings.enabled) { summary.skipped = -1; return summary; }
 // Strict enforcement: a company on billing hold sends nothing, manual or automated.
 const cadenceTenant = await pgSelectOne(env, 'tenants', 'id=' + pgEq(settings.tenant_id) + '&select=id,status,slug,access_until,company_name,settings');
@@ -6677,9 +6708,10 @@ const statusFilter = 'status=in.(' + CADENCE_OPEN_STATUSES.join(',') + ')&do_not
 // A per-user settings row only automates accounts its owner can already see:
 // admins cover the whole tenant, everyone else their office and/or businesses.
 let officeFilter = '';
+let scopeOwner = null;
 if (settings.user_id) {
-const owner = await pgSelectOne(env, 'users', 'id=' + pgEq(settings.user_id) + '&select=role,office,offices,departments');
-if (owner) officeFilter = accountScopeQuery(owner);
+scopeOwner = await pgSelectOne(env, 'users', 'id=' + pgEq(settings.user_id) + '&select=role,office,offices,departments');
+if (scopeOwner) officeFilter = accountScopeQuery(scopeOwner);
 }
 // Every open account the owner can see - a company with thousands of open
 // invoices must not have the cadence stop at the first page.
@@ -6691,6 +6723,8 @@ const cadenceToday = todayCentral();
 const weekAgo = new Date(now.getTime() - 7 * 86400000).toISOString();
 
 for (const account of accounts) {
+// Another teammate's cadence owns this account (see cadenceYieldsTo).
+if (cadenceYieldsTo(settings, scopeOwner, peers, account)) { summary.yielded++; continue; }
 // Filtered out above already; restated so the rule holds even if the query changes.
 if (isDoNotContact(account)) { summary.skipped++; continue; }
 // Sensitive customers: the team contacts them by hand, never on a cadence.
@@ -6727,6 +6761,15 @@ if (recent.length >= weeklyCap) { summary.skipped++; continue; }
 
 const recipient = cadenceRecipient(account);
 const to = (account.contact_email || '').trim();
+// The weekly cap is also per customer, not only per invoice: a customer
+// with twenty open invoices still gets at most max_per_week automated
+// emails a week in total, from any teammate's cadence.
+if (to) {
+const recentToCustomer = await pgSelect(env, 'invoice_comms',
+'tenant_id=' + pgEq(settings.tenant_id) + '&recipient_email=' + pgEq(to) + '&sent_at=gte.' + encodeURIComponent(weekAgo) + '&status=' + pgEq('sent') + '&select=id&limit=' + (weeklyCap + 1)
+) || [];
+if (recentToCustomer.length >= weeklyCap) { summary.skipped++; continue; }
+}
 
 // Held for review, no deliverable address, or (own-sender companies) no
 // connected mailbox: log it and flag the account so it surfaces in the queue
@@ -7038,10 +7081,18 @@ return json({ ok: true, settings: row, warning: warning, signature: buildSignatu
 
 async function runCadenceSweep(env) {
 const now = new Date();
-const settingsRows = await pgSelect(env, 'cadence_settings', 'select=*&enabled=is.true') || [];
+const settingsRows = await pgSelect(env, 'cadence_settings', 'select=*&enabled=is.true&order=id.asc') || [];
+// Owners of every enabled row, so each run can tell which accounts another
+// teammate's cadence already covers.
+const owners = {};
+for (const r of settingsRows) {
+if (!r.user_id) continue;
+try { const o = await pgSelectOne(env, 'users', 'id=' + pgEq(r.user_id) + '&select=id,role,office,offices,departments'); if (o) owners[String(r.id)] = o; } catch (e) {}
+}
+const peers = { rows: settingsRows, owners: owners };
 const results = [];
 for (const settings of settingsRows) {
-try { results.push(await runCadenceForTenant(env, settings, now)); }
+try { results.push(await runCadenceForTenant(env, settings, now, peers)); }
 catch (e) { results.push({ tenantId: settings.tenant_id, error: String(e) }); }
 }
 return results;
@@ -8794,8 +8845,12 @@ if (etag) headers['ETag'] = etag;
 // compresses them a second time and the browser ends up with raw gzip.
 return new Response(body, { status: 200, headers: headers, encodeBody: 'manual' });
 }
-function gzipCacheEntry(bytes) {
-return new Response(bytes, { status: 200, headers: { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'public, max-age=3600' } });
+function gzipCacheEntry(bytes, etag) {
+const headers = { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'public, max-age=' + (etag ? 86400 : 3600) };
+// The "latest built" entry remembers which stamp it was built under (and
+// lives a day, so a quiet weekend still has something to serve at once).
+if (etag) headers['X-Accounts-Etag'] = etag;
+return new Response(bytes, { status: 200, headers: headers });
 }
 // Drop the fields that carry nothing (null, empty string, false, {}) from an
 // API row. Every reader already treats a missing field like an empty one, and
@@ -8821,30 +8876,58 @@ return Array.from(new Uint8Array(buf)).map(function (b) { return b.toString(16).
 // cached copy in well under a second; a dashboard that already holds the
 // current version gets a 304 and downloads nothing. Any edit changes the
 // stamp, so a stale copy is never served.
+// One cache identity for /api/accounts, shared by the request path and the
+// background warm-up so both read and write the same entry: company, access
+// scope, change stamp and the Central date (future-dated invoices roll in at
+// midnight).
+async function accountsCacheEtag(tenantId, scope, version) {
+return 'W/"' + (await sha1Hex('gz3|' + tenantId + '|' + scope + '|' + version.v + '|' + todayCentral())).slice(0, 32) + '"';
+}
+function accountsCacheKey(etag) { return new Request(SITE_URL + '/__cache/accounts/' + etag.replace(/\W/g, ''), { method: 'GET' }); }
+// The most recent body built for a company and scope, whatever stamp it was
+// built under. When the stamp has moved on and the fresh copy is not built
+// yet, this is served straight away (marked stale) while the fresh one is
+// built in the background, so a first load after a sync never waits on a
+// 50,000-row rebuild.
+function accountsLatestKey(tenantId, scope) { return new Request(SITE_URL + '/__cache/accounts-latest/' + tenantId + '/' + (scope ? scope.replace(/\W/g, '_').slice(0, 160) : 'all'), { method: 'GET' }); }
+async function buildAndCacheAccounts(env, cache, tenantId, scope, etag) {
+const gz = await gzipText(await buildAccountsBody(env, tenantId, scope));
+if (cache) {
+try { await cache.put(accountsCacheKey(etag), gzipCacheEntry(gz.slice(0))); } catch (e) {}
+try { await cache.put(accountsLatestKey(tenantId, scope), gzipCacheEntry(gz.slice(0), etag)); } catch (e) {}
+}
+return gz;
+}
 async function handleAccounts(request, env, ctx) {
 const user = await getSessionUser(request, env);
 if (!user) return json({ ok: false }, 401);
 const scope = accountScopeQuery(user);
-let version = null; let cacheKey = null; let cache = null;
+let version = null; let cache = null; let etag = null;
 try {
 version = await accountsVersion(env, user.tenant_id);
-const etag = 'W/"' + (await sha1Hex('gz3|' + user.tenant_id + '|' + scope + '|' + version.v + '|' + todayCentral())).slice(0, 32) + '"';
+etag = await accountsCacheEtag(user.tenant_id, scope, version);
 if (request.headers.get('if-none-match') === etag) {
 return new Response(null, { status: 304, headers: { 'ETag': etag, 'Cache-Control': 'no-cache' } });
 }
 cache = caches.default;
-cacheKey = new Request(SITE_URL + '/__cache/accounts/' + etag.replace(/\W/g, ''), { method: 'GET' });
-const hit = await cache.match(cacheKey);
+const hit = await cache.match(accountsCacheKey(etag));
 if (hit) return gzipJsonResponse(hit.body, etag, 'hit');
-} catch (e) { cacheKey = null; }
-const gz = await gzipText(await buildAccountsBody(env, user.tenant_id, scope));
-if (cacheKey && cache) {
-// Stored for an hour at most; the stamp in the key already retires it
-// the moment anything changes, so a longer life only saves cold reads.
-try { const p = cache.put(cacheKey, gzipCacheEntry(gz.slice(0))); if (ctx && ctx.waitUntil) ctx.waitUntil(p); else await p; } catch (e) {}
+// Fresh copy not built yet: serve the last one built for this scope now and
+// rebuild behind the scenes. The dashboard sees the stale marker and asks
+// again shortly, by which time the fresh copy is in the cache.
+const stale = await cache.match(accountsLatestKey(user.tenant_id, scope));
+if (stale && stale.headers.get('x-accounts-etag') && stale.headers.get('x-accounts-etag') !== etag && request.headers.get('x-accounts-stale-ok') !== '0') {
+const job = buildAndCacheAccounts(env, cache, user.tenant_id, scope, etag).catch(function () {});
+if (ctx && ctx.waitUntil) ctx.waitUntil(job);
+return gzipJsonResponse(stale.body, stale.headers.get('x-accounts-etag'), 'stale');
 }
-const etagOut = version ? 'W/"' + (await sha1Hex('gz3|' + user.tenant_id + '|' + scope + '|' + version.v + '|' + todayCentral())).slice(0, 32) + '"' : null;
-return gzipJsonResponse(gz, etagOut, 'miss');
+} catch (e) { cache = null; }
+if (!etag) {
+const gz = await gzipText(await buildAccountsBody(env, user.tenant_id, scope));
+return gzipJsonResponse(gz, null, 'miss');
+}
+const gz = await buildAndCacheAccounts(env, cache, user.tenant_id, scope, etag);
+return gzipJsonResponse(gz, etag, 'miss');
 }
 // The /api/accounts answer for one tenant and access scope, as JSON text.
 async function buildAccountsBody(env, tenantId, scope) {
@@ -8922,9 +9005,9 @@ return JSON.stringify({ ok: true, accounts: accounts.map(compactRow) });
 async function warmAccountsCache(env, ctx, user, version) {
 try {
 const scope = accountScopeQuery(user);
-const etag = 'W/"' + (await sha1Hex('gz2|' + user.tenant_id + '|' + scope + '|' + version.v)).slice(0, 32) + '"';
+const etag = await accountsCacheEtag(user.tenant_id, scope, version);
 const cache = caches.default;
-const cacheKey = new Request(SITE_URL + '/__cache/accounts/' + etag.replace(/\W/g, ''), { method: 'GET' });
+const cacheKey = accountsCacheKey(etag);
 if (await cache.match(cacheKey)) return;
 // While an import is adding rows every few seconds the stamp keeps moving;
 // one background rebuild per company every 45 s is plenty (the dashboard
@@ -8932,10 +9015,7 @@ if (await cache.match(cacheKey)) return;
 const lockKey = new Request(SITE_URL + '/__cache/accounts-warm-lock/' + user.tenant_id, { method: 'GET' });
 if (await cache.match(lockKey)) return;
 await cache.put(lockKey, new Response('1', { status: 200, headers: { 'Cache-Control': 'public, max-age=45' } }));
-const job = (async function () {
-const gz = await gzipText(await buildAccountsBody(env, user.tenant_id, scope));
-await cache.put(cacheKey, gzipCacheEntry(gz));
-})();
+const job = buildAndCacheAccounts(env, cache, user.tenant_id, scope, etag);
 if (ctx && ctx.waitUntil) ctx.waitUntil(job.catch(function () {})); else await job;
 } catch (e) {}
 }
@@ -11721,7 +11801,10 @@ async function handleMe(request, env) {
     selectedPlan: user.selected_plan,
     recommendedPlan: user.recommended_plan,
     hasBilling: !!user.stripe_customer_id,
-    offices: resolveOffices(user.tenant_offices),
+    // Cities / IES file keys this user works: the whole list for admins and
+    // unrestricted members, otherwise only the ones on their access list, so a
+    // scoped teammate's filters, charts and reports never mention other files.
+    offices: (function () { const all = resolveOffices(user.tenant_offices); const mine = userOffices(user); if (user.role === 'admin' || !mine) return all; const out = {}; mine.forEach(function (k) { if (all[k]) out[k] = all[k]; }); return Object.keys(out).length ? out : all; })(),
     // Businesses this user works: the whole company list for admins and
     // unrestricted members, otherwise only the ones on their access list.
     // allDepartments always carries the full list (team views compare across it).
@@ -11753,7 +11836,7 @@ async function meAccountingFiles(env, user) {
   try {
     const conns = await qboLoadConns(env, 'tenant_id=' + pgEq(user.tenant_id));
     const departments = resolveDepartments(user.tenant_departments);
-    return conns.filter(function (c) { return c.status === 'connected' || c.status === 'importing'; }).map(function (c) {
+    return conns.filter(function (c) { return (c.status === 'connected' || c.status === 'importing') && connInScope(user, c); }).map(function (c) {
       const label = qboConnOfficeLabel(c);
       return { id: c.id, key: officeSlugOf(label) || null, name: c.cfg.companyName || label || ('File ' + c.id), department: c.cfg.department || null, departmentLabel: c.cfg.department ? (departments[c.cfg.department] || null) : null };
     }).filter(function (f) { return f.key; });
