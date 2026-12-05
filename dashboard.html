@@ -7029,7 +7029,12 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     const inv = findInv(id); if(!inv) return;
     const targets = cadenceTargets(inv, scope);
     const days = value === 'custom' ? (Number(inv.cadenceDays) >= 1 ? Number(inv.cadenceDays) : 7) : null;
-    for (const t of targets) { t.cadenceProfile = value || null; if (value === 'custom' && !(Number(t.cadenceDays) >= 1)) t.cadenceDays = days; await persistInvoice(t, value === 'custom' ? ['cadenceProfile', 'cadenceDays'] : ['cadenceProfile']); }
+    if (targets.length > 1) {
+      const ok = await bulkAccountSettings(targets, value === 'custom' ? { cadenceProfile: 'custom', cadenceDays: days } : { cadenceProfile: value || null });
+      if (!ok) { refreshCadenceControls(targets); return; }
+    } else {
+      for (const t of targets) { t.cadenceProfile = value || null; if (value === 'custom' && !(Number(t.cadenceDays) >= 1)) t.cadenceDays = days; await persistInvoice(t, value === 'custom' ? ['cadenceProfile', 'cadenceDays'] : ['cadenceProfile']); }
+    }
     refreshCadenceControls(targets);
     if (value === 'custom') { const box = document.querySelector('.cad-wrap[data-cad-id="' + CSS.escape(String(inv.id)) + '"] input[type=number]'); if (box) { box.focus(); box.select(); } }
     showToast(cadenceProfileText(inv) + ' set on ' + (targets.length === 1 ? 'this invoice' : targets.length + ' invoices on this account') + (value === 'custom' ? ' - type the number of days.' : '.'));
@@ -7039,19 +7044,35 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     const n = Math.round(Number(value));
     if (!(n >= 1 && n <= 365)) { showToast('Enter a number of days from 1 to 365.'); refreshCadenceControls([inv]); return; }
     const targets = cadenceTargets(inv, scope);
-    for (const t of targets) { t.cadenceProfile = 'custom'; t.cadenceDays = n; await persistInvoice(t, ['cadenceProfile', 'cadenceDays']); }
+    if (targets.length > 1) { const ok = await bulkAccountSettings(targets, { cadenceProfile: 'custom', cadenceDays: n }); if (!ok) { refreshCadenceControls(targets); return; } }
+    else { for (const t of targets) { t.cadenceProfile = 'custom'; t.cadenceDays = n; await persistInvoice(t, ['cadenceProfile', 'cadenceDays']); } }
     refreshCadenceControls(targets);
     showToast('Custom cadence: every ' + n + ' day' + (n === 1 ? '' : 's') + ' on ' + (targets.length === 1 ? 'this invoice' : targets.length + ' invoices on this account') + '.');
   }
   // The account's statement email: where every statement outreach after the
   // first invoice email goes (usually the property manager or client contact).
+  // Account-wide settings go to the server in one request (chunked there),
+  // not one PATCH per invoice: a 300-invoice customer used to freeze the page.
+  async function bulkAccountSettings(targets, fields){
+    if (!targets.length) return true;
+    if (!state.currentUser) { targets.forEach(function(t){ Object.assign(t, fields); }); saveState(); return true; }
+    const payload = Object.assign({ accountIds: targets.map(function(t){ return t.id; }) }, fields);
+    try {
+      const r = await fetch('/api/accounts/bulk-settings', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+      const d = await r.json();
+      if (!d || !d.ok) { showToast((d && d.error) || 'Could not save the account settings.'); return false; }
+      targets.forEach(function(t){ Object.assign(t, fields); });
+      saveState();
+      return true;
+    } catch (e) { showToast('Could not save the account settings.'); return false; }
+  }
   async function setStatementEmail(id, value){
     const inv = findInv(id); if(!inv) return;
     const v = String(value || '').trim();
     if (v && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) { showToast('Enter a valid email address for the statement contact.'); return; }
-    const targets = state.invoices.filter(function(i){ return acctKey(i.qboParent || i.customerName || i.name) === acctKey(inv.qboParent || inv.customerName || inv.name); });
-    for (const t of targets) { t.statementEmail = v || null; await persistInvoice(t, ['statementEmail']); }
-    showToast(v ? 'Statements for this account will go to ' + v + '.' : 'Statement email cleared; statements go to the invoice contact.');
+    const targets = cadenceTargets(inv, 'account');
+    const ok = await bulkAccountSettings(targets, { statementEmail: v || null });
+    if (ok) showToast(v ? 'Statements for this account (' + targets.length + ' invoice' + (targets.length === 1 ? '' : 's') + ') will go to ' + v + '.' : 'Statement email cleared; statements go to the invoice contact.');
   }
   // Manual "uploaded to the vendor portal" mark (Vendor Cafe, Nexus, etc.).
   // Portals have no feed clAIms can read, so this is the team's own record.
@@ -8775,8 +8796,11 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
       : '<div class="hist-empty">No payments recorded yet' + (balance > 0 ? (' · balance ' + hMoney(balance)) : '') + '.</div>';
 
     const docs = data.documents || [];
-    document.getElementById('hist-docs').innerHTML = docs.length
-      ? ('<table class="hist-table"><thead><tr><th>Type</th><th>File</th><th>Added</th><th></th></tr></thead><tbody>' + docs.map(function(d){
+    // The IES invoice PDF is always available for a QuickBooks-synced invoice,
+    // so it heads the list here just as it does in the Manage drawer.
+    const iesRow = hasIesPdf(inv) ? '<tr><td>Invoice PDF (IES)</td><td>' + hEsc(inv.invoiceNumber || ('#' + inv.id)) + ' <span style="color:var(--slate-soft);">· live from the IES file</span></td><td style="white-space:nowrap;">—</td><td><span class="hist-link" onclick="openIesPdf(' + inv.id + ')">Open</span></td></tr>' : '';
+    document.getElementById('hist-docs').innerHTML = (docs.length || iesRow)
+      ? ('<table class="hist-table"><thead><tr><th>Type</th><th>File</th><th>Added</th><th></th></tr></thead><tbody>' + iesRow + docs.map(function(d){
           const remote = d.remote === undefined ? !!d.createdAt : !!d.remote;
           return '<tr><td>' + hEsc(({ WorkAuth: 'Work Authorization', COS: 'Certificate of Satisfaction', MoistureLog: 'Moisture Log', COI: 'COI', W9: 'W-9' })[d.kind] || d.kind || 'Document') + '</td><td>' + (d.label ? (hEsc(d.label) + ' · ') : '') + hEsc(d.name || '') + '</td><td style="white-space:nowrap;">' + hEsc(d.createdAt ? hDate(d.createdAt) : '—') + '</td><td>' + (remote ? ('<span class="hist-link" onclick="openHistoryDoc(\'' + hEsc(String(d.id)) + '\')">Open</span>') : '') + '</td></tr>';
         }).join('') + '</tbody></table>')
