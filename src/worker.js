@@ -6511,6 +6511,49 @@ await pgUpdate(env, 'tenants', 'id=' + pgEq(tenant.id), { settings: settings });
 return json({ ok: true, template: demandTemplateOf({ settings: settings }) });
 }
 
+// Account-wide settings in one request: the dashboard sends every invoice id
+// of the customer (its own grouping) and the fields to set, and the rows are
+// patched in chunks - instead of one PATCH per invoice, which froze the page
+// on customers with a few hundred invoices. Only the per-account settings are
+// accepted here; everything else still goes through /api/invoices/update.
+async function handleAccountBulkUpdate(request, env) {
+const user = await getSessionUser(request, env);
+if (!user) return json({ ok: false }, 401);
+let body;
+try { body = await request.json(); } catch (e) { return json({ ok: false, error: 'Invalid request body' }, 400); }
+const ids = (Array.isArray(body.accountIds) ? body.accountIds : []).map(function (v) { return String(v); }).filter(function (v) { return /^[0-9]+$/.test(v); }).slice(0, 5000);
+if (!ids.length) return json({ ok: false, error: 'No invoices given' }, 400);
+const patch = {};
+if (Object.prototype.hasOwnProperty.call(body, 'statementEmail')) {
+const v = String(body.statementEmail || '').trim().slice(0, 200);
+if (v && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return json({ ok: false, error: 'Enter a valid email address.' }, 400);
+patch.statement_email = v || null;
+}
+if (Object.prototype.hasOwnProperty.call(body, 'cadenceProfile')) { const v = String(body.cadenceProfile || '').trim().toLowerCase(); patch.cadence_profile = CADENCE_PROFILES[v] ? v : null; }
+if (Object.prototype.hasOwnProperty.call(body, 'cadenceDays')) { const n = Math.round(Number(body.cadenceDays)); patch.cadence_days = isFinite(n) && n >= 1 && n <= 365 ? n : null; }
+if (!Object.keys(patch).length) return json({ ok: false, error: 'Nothing to update' }, 400);
+patch.updated_at = new Date().toISOString();
+let updated = 0;
+for (let i = 0; i < ids.length; i += 150) {
+const chunk = ids.slice(i, i + 150);
+// Same visibility rules as a single update: tenant plus the user's scope.
+const q = 'tenant_id=' + pgEq(user.tenant_id) + '&id=in.(' + chunk.join(',') + ')' + accountScopeQuery(user);
+const rows = await pgSelect(env, 'accounts', q + '&select=id') || [];
+if (!rows.length) continue;
+await pgUpdate(env, 'accounts', 'tenant_id=' + pgEq(user.tenant_id) + '&id=in.(' + rows.map(function (r) { return r.id; }).join(',') + ')', patch);
+updated += rows.length;
+}
+if (updated) {
+try {
+const first = await accountForUser(env, user, ids[0]);
+const what = [];
+if ('statement_email' in patch) what.push(patch.statement_email ? 'statement email set to ' + patch.statement_email : 'statement email cleared');
+if ('cadence_profile' in patch) what.push('cadence set to ' + (patch.cadence_profile || 'team default') + (patch.cadence_profile === 'custom' && patch.cadence_days ? ' (every ' + patch.cadence_days + ' days)' : ''));
+if (first && what.length) await logUserActivity(env, user, first, 'settings', 'Account settings for ' + (first.customer_name || 'this customer') + ': ' + what.join('; ') + ' - ' + updated + ' invoice' + (updated === 1 ? '' : 's') + '.');
+} catch (e) {}
+}
+return json({ ok: true, updated: updated });
+}
 async function handleInvoiceUpdate(request, env) {
 const user = await getSessionUser(request, env);
 if (!user) return json({ ok: false }, 401);
@@ -12051,6 +12094,32 @@ const t = String(draftType || '').toLowerCase();
 return (t === 'demand' || t === 'noil' || t === 'premium') ? AI_MODEL_PREMIUM : AI_MODEL;
 }
 
+// The model sometimes wraps an email in markdown ("# Email Draft",
+// "**Subject:** ...", "---" rules, **bold**). The textarea is plain text and the
+// subject has its own field, so strip that scaffolding before it reaches the
+// team.
+function cleanDraftText(raw) {
+let t = String(raw || '').replace(/\r/g, '');
+t = t.replace(/^\s*```[a-z]*\s*\n?/i, '').replace(/\n?```\s*$/, '');
+const lines = t.split('\n');
+const out = [];
+let atTop = true;
+for (let i = 0; i < lines.length; i++) {
+const line = lines[i];
+const trimmed = line.trim();
+if (atTop) {
+if (!trimmed) continue;
+if (/^#{1,6}\s/.test(trimmed)) continue;                           // "# Email Draft"
+if (/^(\*\*|__)?\s*subject\s*:/i.test(trimmed)) continue;            // "**Subject:** ..."
+if (/^(\*\*|__)?\s*(to|from|cc|date)\s*:/i.test(trimmed) && trimmed.length < 160) continue;
+if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) continue;
+atTop = false;
+}
+if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) continue;
+out.push(line.replace(/\*\*(.+?)\*\*/g, '$1').replace(/__(.+?)__/g, '$1').replace(/^#{1,6}\s+/, ''));
+}
+return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
 async function handleAiDraft(request, env) {
 const user = await getSessionUser(request, env);
 if (!user) return json({ ok: false, error: 'Not signed in' }, 401);
@@ -12074,7 +12143,7 @@ const msg = (data && data.error && data.error.message) || 'AI request failed';
 console.error('ai-draft failed', model, res.status, msg);
 return json({ ok: false, error: msg }, 502);
 }
-const text = (data.content || []).map(function (b) { return b.type === 'text' ? b.text : ''; }).filter(Boolean).join('\n').trim();
+const text = cleanDraftText((data.content || []).map(function (b) { return b.type === 'text' ? b.text : ''; }).filter(Boolean).join('\n'));
 if (!text) return json({ ok: false, error: 'No draft returned' }, 502);
 return json({ ok: true, text: text, model: model });
 } catch (e) { console.error('ai-draft exception', model, String(e)); return json({ ok: false, error: 'AI request failed' }, 502); }
@@ -12536,6 +12605,9 @@ return handleIntegrationRequest(request, env);
 }
 if (url.pathname === '/api/invoices/reply' && request.method === 'POST') {
 return handleInvoiceReply(request, env);
+}
+if (url.pathname === '/api/accounts/bulk-settings' && request.method === 'POST') {
+return handleAccountBulkUpdate(request, env);
 }
 if (url.pathname === '/api/invoices/update' && request.method === 'POST') {
 return handleInvoiceUpdate(request, env);
