@@ -130,28 +130,50 @@ function pgInList(keys) { return 'in.(' + keys.map(function (k) { return '"' + S
 // parent or contact-email domain matches one of their patterns (Angela on
 // "billingsley" / "thousand oaks" sees only the Billingsley properties).
 // Patterns are plain words, matched case-insensitively as substrings.
+// Customer access: comma-separated fragments matched against the customer
+// name, QuickBooks parent and contact email. A fragment starting with '-'
+// EXCLUDES instead ("-billingsley": every customer except Billingsley), so
+// one teammate can own a set of accounts and a colleague on the same IES
+// file can see everything else.
 function userCustomerPatterns(user) {
 if (!user || user.role === 'admin') return null;
 const raw = user.customer_scope;
 if (!raw) return null;
-const list = String(raw).split(/[,;\n]+/).map(function (x) { return x.trim().toLowerCase().replace(/[(),*%"\\]/g, ''); }).filter(function (x) { return x.length >= 2; });
-return list.length ? list.slice(0, 20) : null;
+const list = String(raw).split(/[,;\n]+/).map(function (x) { return x.trim().toLowerCase().replace(/[(),*%"\\]/g, ''); });
+const include = [], exclude = [];
+list.forEach(function (x) {
+if (x.charAt(0) === '-' || x.charAt(0) === '!') { const v = x.slice(1).trim(); if (v.length >= 2) exclude.push(v); }
+else if (x.length >= 2) include.push(x);
+});
+if (!include.length && !exclude.length) return null;
+return { include: include.slice(0, 20), exclude: exclude.slice(0, 20) };
 }
 function customerScopeQuery(user) {
 const pats = userCustomerPatterns(user);
 if (!pats) return '';
+let q = '';
+if (pats.include.length) {
 const parts = [];
-pats.forEach(function (p) {
+pats.include.forEach(function (p) {
 const enc = encodeURIComponent('*' + p + '*');
 parts.push('customer_name.ilike.' + enc, 'qbo_parent.ilike.' + enc, 'contact_email.ilike.' + enc);
 });
-return '&or=(' + parts.join(',') + ')';
+q += '&or=(' + parts.join(',') + ')';
+}
+// PostgREST: each excluded fragment must miss all three columns.
+pats.exclude.forEach(function (p) {
+const enc = encodeURIComponent('*' + p + '*');
+q += '&and=(or(customer_name.is.null,customer_name.not.ilike.' + enc + '),or(qbo_parent.is.null,qbo_parent.not.ilike.' + enc + '),or(contact_email.is.null,contact_email.not.ilike.' + enc + '))';
+});
+return q;
 }
 function customerInScope(user, acct) {
 const pats = userCustomerPatterns(user);
 if (!pats) return true;
 const hay = [acct.customer_name, acct.qbo_parent, acct.contact_email].map(function (v) { return String(v || '').toLowerCase(); }).join(' | ');
-return pats.some(function (p) { return hay.indexOf(p) !== -1; });
+if (pats.exclude.some(function (p) { return hay.indexOf(p) !== -1; })) return false;
+if (!pats.include.length) return true;
+return pats.include.some(function (p) { return hay.indexOf(p) !== -1; });
 }
 // Do two teammates share a city (or does either cover every city)?
 function officesOverlap(a, b) {
@@ -9686,7 +9708,7 @@ return json({ ok: true, team: (rows || []).map(function (r) { return Object.assi
 // as typed (trimmed, de-duplicated), null when empty = every customer.
 function parseCustomerScope(v) {
 if (v === undefined || v === null) return null;
-const list = String(v).split(/[,;\n]+/).map(function (x) { return x.trim().replace(/[(),*%"\\]/g, ''); }).filter(function (x) { return x.length >= 2; });
+const list = String(v).split(/[,;\n]+/).map(function (x) { return x.trim().replace(/[(),*%"\\]/g, '').replace(/^!/, '-'); }).filter(function (x) { return x.replace(/^-/, '').trim().length >= 2; });
 const seen = {}; const out = [];
 list.forEach(function (x) { const k = x.toLowerCase(); if (!seen[k]) { seen[k] = 1; out.push(x); } });
 return out.length ? out.slice(0, 20).join(', ').slice(0, 500) : null;
