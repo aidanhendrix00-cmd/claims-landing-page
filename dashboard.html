@@ -929,7 +929,7 @@
       <button class="nav-item" data-view="sheet"><span class="left"><span class="ic">S</span> Accounts Receivable</span></button>
       <button class="nav-item" data-view="report"><span class="left"><span class="ic">R</span> Aging Report</span></button>
       <button class="nav-item" data-view="invoicedmtd"><span class="left"><span class="ic">M</span> Invoiced MTD</span><span class="count" id="nav-count-mtd"></span></button>
-      <button class="nav-item" data-view="baddebt" data-feat="claimsOps" style="display:none;"><span class="left"><span class="ic">B</span> Bad Debt</span><span class="count" id="nav-count-baddebt"></span></button>
+      <button class="nav-item" data-view="baddebt" data-feat="claimsOps" data-manager-only="1" style="display:none;"><span class="left"><span class="ic">B</span> Bad Debt</span><span class="count" id="nav-count-baddebt"></span></button>
       <button class="nav-item" data-view="credits" data-feat="claimsOps" style="display:none;"><span class="left"><span class="ic">U</span> Unapplied Payments &amp; Credit Memos</span><span class="count" id="nav-count-credits"></span></button>
       <button class="nav-item" data-view="collectedmtd"><span class="left"><span class="ic">$</span> Collected This Month</span><span class="count" id="nav-count-collected"></span></button>
       <button class="nav-item" data-view="collected"><span class="left"><span class="ic">C</span> Collected</span><span class="count" id="nav-count-collectedall"></span></button>
@@ -2410,7 +2410,7 @@ const OFFICE_MANAGERS = { arizona: { name: "Maria Chen", email: "maria.chen@exam
     document.querySelectorAll('[data-feat]').forEach(function(el){
       const on = featOn(el.dataset.feat);
       if (el.tagName === 'OPTION') { el.hidden = !on; el.disabled = !on; }
-      else el.style.display = on ? '' : 'none';
+      else el.style.display = (on && !(el.hasAttribute('data-manager-only') && !canEscalate())) ? '' : 'none';
     });
     document.querySelectorAll('[data-feat-text]').forEach(function(el){
       if (el.dataset.featOrig === undefined) el.dataset.featOrig = el.innerHTML;
@@ -5133,7 +5133,11 @@ function todoRowHTML(item, num, priority){
         action = `<div class="rec">Cadence complete &mdash; manual follow-up recommended</div><button class="btn-small" style="margin-top:4px;" onclick="openDrawer(${inv.id}, 'followup')">Draft Now</button>`;
       } else {
         const btnType = checkpointDraftType(cp);
-        action = `<div class="rec">Recommended: Draft ${checkpointLabel(cp)}</div><button class="btn-small" style="margin-top:4px;" onclick="openDrawer(${inv.id}, '${btnType}')">Draft Now</button>`;
+        if (btnType !== 'followup' && !canEscalate()) {
+          action = `<div class="rec">Recommended: ${checkpointLabel(cp)} &mdash; sent by a manager</div><button class="btn-small" style="margin-top:4px;" onclick="escalateInvoice(${inv.id})">Escalate to manager</button> <button class="btn-small" style="margin-top:4px;" onclick="openDrawer(${inv.id}, 'followup')">Draft Follow-Up</button>`;
+        } else {
+          action = `<div class="rec">Recommended: Draft ${checkpointLabel(cp)}</div><button class="btn-small" style="margin-top:4px;" onclick="openDrawer(${inv.id}, '${btnType}')">Draft Now</button>`;
+        }
       }
     } else {
       const daysUntil = cp.day - inv.days;
@@ -5799,7 +5803,7 @@ function todoRowHTML(item, num, priority){
         <td><span class="badge cw">${CURRENTLY_WITH_LABELS[inv.currentlyWith]}</span></td>
         <td style="font-family:var(--font-mono);font-size:11px;">${inv.claimNumber || '\u2014'}</td>
         <td style="text-align:center;"><input type="checkbox" ${inv.pa?'checked':''} onchange="toggleFlagField(${inv.id}, 'pa', this.checked)"/></td>
-        <td style="text-align:center;"><input type="checkbox" ${inv.noilSent?'checked':''} onchange="toggleFlagField(${inv.id}, 'noilSent', this.checked)"/></td>
+        <td style="text-align:center;"><input type="checkbox" ${inv.noilSent?'checked':''} ${canEscalate() ? '' : 'disabled title="Recorded by a manager"'} onchange="toggleFlagField(${inv.id}, 'noilSent', this.checked)"/></td>
         <td style="text-align:center;"><input type="checkbox" ${inv.lienFiled?'checked':''} onchange="toggleFlagField(${inv.id}, 'lienFiled', this.checked)"/></td>
         <td>${inv.lastContact ? fmtDate(inv.lastContact) + fromAccountsBadge(inv) : '\u2014'}</td>
         <td><span class="status-pill ${respondedPillClass(inv)}">${respondedLabel(inv)}</span></td>
@@ -8164,8 +8168,8 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
       ? ('Flagged' + (inv.doNotContactBy ? (' by ' + inv.doNotContactBy) : '') + (inv.doNotContactAt ? (' on ' + hDate(inv.doNotContactAt)) : '') + '. Every automated cadence and follow-up is stopped and nothing can be sent to this customer from clAIms. Turn this off if the agency returns the account.')
       : 'Turn this on once the account has been handed to ' + (claimsOps() ? 'Legal' : 'an outside agency') + '. The account turns red on the Invoice Queue and Accounts Receivable, every automated cadence and follow-up stops, and nothing can be drafted or sent to this customer from clAIms until it is turned off again.';
     document.getElementById('detail-followup-btn').style.display = dnc ? 'none' : 'inline-block';
-    document.getElementById('detail-demand-btn').style.display = (!dnc && inv.days >= 30) ? 'inline-block' : 'none';
-    document.getElementById('detail-noil-btn').style.display = (!dnc && inv.days >= 40) ? 'inline-block' : 'none';
+    document.getElementById('detail-demand-btn').style.display = (!dnc && inv.days >= 30 && canEscalate()) ? 'inline-block' : 'none';
+    document.getElementById('detail-noil-btn').style.display = (!dnc && inv.days >= 40 && canEscalate()) ? 'inline-block' : 'none';
     document.getElementById('detail-escalate-btn').textContent = inv.escalated ? 'Un-escalate' : 'Escalate';
     document.getElementById('detail-escalate-btn').onclick = inv.escalated ? () => { unescalateInvoice(id); closeDetail(); } : () => escalateFromDetail();
     document.getElementById('detail-payment-btn').style.display = (inv.jobStatus === 'paid' || !canRecordPayments()) ? 'none' : 'inline-block';
@@ -8763,8 +8767,8 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
       lastDayTile +
       (TENANT_DEPTS_CUSTOM ? tile('Work Authorization signed', a.waSignedAt ? ('Signed <span style="font-weight:400;color:var(--slate-soft);">' + hDate(a.waSignedAt) + '</span>') : 'Not signed', a.waSignedAt ? '' : 'muted', 'waSignedDate') : dateTile('Work Authorization signed', a.waSignedAt, 'waSignedDate')) +
       (claimsOps() ? '' : dateTile('COS signed', a.cosSignedAt, 'cosSignedDate')) +
-      dateTile('Demand letter sent', a.demandLetterSentAt, 'demandLetterSentAt') +
-      dateTile('NOIL sent', a.noilSentAt, 'noilSent') +
+      dateTile('Demand letter sent', a.demandLetterSentAt, canEscalate() ? 'demandLetterSentAt' : null) +
+      dateTile('NOIL sent', a.noilSentAt, canEscalate() ? 'noilSent' : null) +
       tile('Lien filed', a.lienFiled ? 'Yes' : 'No', a.lienFiled ? '' : 'muted', 'lienFiled') +
       dateTile('Projected payment', a.projectedPaymentDate, 'projectedPaymentDate') +
       tile('Currently with', hEsc(CURRENTLY_WITH_LABELS[a.currentlyWith || inv.currentlyWith] || a.currentlyWith || inv.currentlyWith || '—'), '', 'currentlyWith') +
@@ -10058,7 +10062,11 @@ Hard rules - these override everything above:
 
   // mode 'followupPrev': open straight onto a follow-up to the last email sent
   // (the Messages-sent drawer's button) instead of a fresh first draft.
+  // Demand letters, NOILs and the Bad Debt tab are for managers and admins;
+  // employees draft follow-ups and escalate to a manager instead.
+  function canEscalate(){ const r = state.currentUser && state.currentUser.role; return !state.currentUser || r === 'admin' || r === 'manager'; }
   function openDrawer(id, draftType, mode){
+    if ((draftType === 'demand' || draftType === 'noil') && !canEscalate()) { showToast((draftType === 'noil' ? 'NOILs' : 'Demand letters') + ' are sent by a manager. Use Escalate to flag this invoice for one.'); return; }
     currentDraftType = draftType || 'followup';
     currentInvoice = findInv(id);
     if(!currentInvoice) return;
