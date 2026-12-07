@@ -1606,7 +1606,7 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   '<div id="freqSavedNote" style="display:none;font-size:12.5px;color:#1E5245;margin-bottom:14px;">&#10003; Saved</div> ' +
   '<div id="freqErrNote" style="display:none;font-size:12.5px;color:#B3261E;margin-bottom:14px;"></div> ' +
   '<div id="freqActions" style="display:flex;justify-content:flex-end;"><button class="btn-dark" id="freqSaveBtn">Save changes</button></div> ' +
-  '<div id="freqReadonlyNote" class="restricted-box" style="display:none;">These settings are your own cadence - the days, limits, quiet hours and signature used for the invoices you cover. Switching automation on or off and the review setting are set by your admin.</div> ' +
+  '<div id="freqReadonlyNote" class="restricted-box" style="display:none;">These settings are your own cadence: switching it on runs automation only on the invoices you cover (your IES files and customer access), with your days, limits, quiet hours and signature. The review setting is set by your admin.</div> ' +
   '</div> ' +
   ' ' +
   '<div class="acct-panel" id="panel-settings"> ' +
@@ -1705,7 +1705,7 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   ' ' +
   'var MOCK_TEAM=[]; ' +
   ' ' +
-  'ready(function(){ var EMDASH=String.fromCharCode(8212); var PERM_ROWS=[ {label:"View and follow up on invoices in my office",employee:true,manager:true,admin:true}, {label:"Send follow-ups and account statements",employee:true,manager:true,admin:true}, {label:"Send demand letters and NOILs; view Bad Debt",employee:false,manager:true,admin:true}, {label:"Record payments",employee:false,manager:true,admin:true}, {label:"Edit last day on site",employee:false,manager:true,admin:true}, {label:"View invoices across every office",employee:false,manager:false,admin:true}, {label:"View Payment and Billing",employee:false,manager:true,admin:true}, {label:"Add, edit and remove team members",employee:false,manager:false,admin:true}, {label:"Send teammates a password reset",employee:false,manager:false,admin:true}, {label:"Edit my own contact frequency and guardrails",employee:true,manager:true,admin:true}, {label:"Switch automation on/off and review mode; edit a teammate\'s cadence",employee:false,manager:false,admin:true}, {label:"Manage software integrations",employee:false,manager:false,admin:true}, {label:"Manage subscription and payment method",employee:false,manager:false,admin:true} ]; var FREQ_DEFAULT_DAYS=[true,false,true,false,true,false,true,false,false,true,false,false,false,false,true,false,false,false,false,true,false,false,false,false,true,false,false,false,false,true]; var state={ me:null, role:"employee", team:[], editingId:null, plan:"growth", freq:{ enabled:false, requireReview:true, days:[1,3,5,7,10,15,25], noilDay:40, demandDay:30, quietStart:"20:00", quietEnd:"08:00", maxPerWeek:2, timeZone:"America/Chicago", senderName:"", replyTo:"" } }; function role(){ return state.role; } function initials(name){ var parts=String(name||"").trim().split(" ").filter(Boolean); if(!parts.length){ return "?"; } if(parts.length===1){ return parts[0].slice(0,2).toUpperCase(); } return (parts[0].charAt(0)+parts[parts.length-1].charAt(0)).toUpperCase(); } function titleCase(v){ var t=String(v||"").replace(/[_-]+/g," ").trim(); if(!t){ return ""; } return t.charAt(0).toUpperCase()+t.slice(1); } var txRows=document.getElementById("billingTxRows"); ' +
+  'ready(function(){ var EMDASH=String.fromCharCode(8212); var PERM_ROWS=[ {label:"View and follow up on invoices in my office",employee:true,manager:true,admin:true}, {label:"Send follow-ups and account statements",employee:true,manager:true,admin:true}, {label:"Send demand letters and NOILs; view Bad Debt",employee:false,manager:true,admin:true}, {label:"Record payments",employee:false,manager:true,admin:true}, {label:"Edit last day on site",employee:false,manager:true,admin:true}, {label:"View invoices across every office",employee:false,manager:false,admin:true}, {label:"View Payment and Billing",employee:false,manager:true,admin:true}, {label:"Add, edit and remove team members",employee:false,manager:false,admin:true}, {label:"Send teammates a password reset",employee:false,manager:false,admin:true}, {label:"Edit my own contact frequency and guardrails",employee:true,manager:true,admin:true}, {label:"Switch my own automation on or off",employee:true,manager:true,admin:true}, {label:"Change the review setting; edit a teammate\'s cadence",employee:false,manager:false,admin:true}, {label:"Manage software integrations",employee:false,manager:false,admin:true}, {label:"Manage subscription and payment method",employee:false,manager:false,admin:true} ]; var FREQ_DEFAULT_DAYS=[true,false,true,false,true,false,true,false,false,true,false,false,false,false,true,false,false,false,false,true,false,false,false,false,true,false,false,false,false,true]; var state={ me:null, role:"employee", team:[], editingId:null, plan:"growth", freq:{ enabled:false, requireReview:true, days:[1,3,5,7,10,15,25], noilDay:40, demandDay:30, quietStart:"20:00", quietEnd:"08:00", maxPerWeek:2, timeZone:"America/Chicago", senderName:"", replyTo:"" } }; function role(){ return state.role; } function initials(name){ var parts=String(name||"").trim().split(" ").filter(Boolean); if(!parts.length){ return "?"; } if(parts.length===1){ return parts[0].slice(0,2).toUpperCase(); } return (parts[0].charAt(0)+parts[parts.length-1].charAt(0)).toUpperCase(); } function titleCase(v){ var t=String(v||"").replace(/[_-]+/g," ").trim(); if(!t){ return ""; } return t.charAt(0).toUpperCase()+t.slice(1); } var txRows=document.getElementById("billingTxRows"); ' +
   'fetch("/api/transactions",{credentials:"same-origin"}).then(function(r){return r.json();}).then(function(d){ var rows=(d&&d.ok&&d.transactions)||[]; if(!rows.length){ txRows.innerHTML="<tr><td colspan=\'4\' style=\'color:#8a8a8a;\'>No transactions yet.</td></tr>"; return; } rows.forEach(function(tx){ var tr=document.createElement("tr"); var amt="$"+Number(tx.amount||0).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}); var amtCell=tx.url?("<a href=\'"+tx.url+"\' target=\'_blank\' rel=\'noopener\'>"+amt+"</a>"):amt; tr.innerHTML="<td>"+(tx.dateLabel||"")+"</td><td>"+(tx.desc||"")+"</td><td>"+amtCell+"</td><td>"+(tx.status||"")+"</td>"; txRows.appendChild(tr); }); }).catch(function(){ txRows.innerHTML="<tr><td colspan=\'4\' style=\'color:#8a8a8a;\'>Unable to load transactions.</td></tr>"; }); ' +
   ' ' +
   '    function applyBillingRoleUI(r){ document.getElementById("manageSubBtn").style.display=(r==="admin")?"inline-block":"none"; ' +
@@ -1948,7 +1948,7 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   '    ["noilEnabled","noilDay","demandEnabled","demandDay","quietStart","quietEnd","maxPerWeek","timeZone"].forEach(function(id){ ' +
   '      freqSet(id,function(el){ el.disabled=!canEdit; }); ' +
   '    }); ' +
-  '    ["cadenceEnabled","requireReview"].forEach(function(id){ freqSet(id,function(el){ el.disabled=!isAdminHere; }); }); ' +
+  '    freqSet("cadenceEnabled",function(el){ el.disabled=false; }); freqSet("requireReview",function(el){ el.disabled=!isAdminHere; }); ' +
   '    document.getElementById("freqActions").style.display=canEdit?"flex":"none"; ' +
   '    document.getElementById("freqReadonlyNote").style.display=isAdminHere?"none":"block"; ' +
   '    var saveBtn=document.getElementById("freqSaveBtn"); ' +
@@ -1967,7 +1967,7 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   '          senderPhone:document.getElementById("senderPhone").value, ' +
   '          replyTo:document.getElementById("replyTo").value ' +
   '        }; ' +
-  '        if(isAdminHere){ payload.enabled=document.getElementById("cadenceEnabled").checked; payload.requireReview=document.getElementById("requireReview").checked; } ' +
+  '        payload.enabled=document.getElementById("cadenceEnabled").checked; if(isAdminHere){ payload.requireReview=document.getElementById("requireReview").checked; } ' +
   '        var note=document.getElementById("freqSavedNote"); var err=document.getElementById("freqErrNote"); ' +
   '        note.style.display="none"; err.style.display="none"; ' +
   '        saveBtn.disabled=true; saveBtn.textContent="Saving…"; ' +
@@ -7528,8 +7528,11 @@ if (body.replyTo !== undefined) {
 const rt = String(body.replyTo || '').trim().toLowerCase();
 patch.reply_to = rt && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rt) ? rt : null;
 }
-if (user.role !== 'admin' && (patch.enabled !== undefined || patch.require_review !== undefined)) {
-return json({ ok: false, error: 'Only an admin can switch the automated cadence on or off.' }, 403);
+// Anyone may switch their own cadence on or off - it only ever runs on the
+// invoices they cover (their IES files and customer access). The review
+// setting (drafts wait for approval) stays with the admin.
+if (user.role !== 'admin' && patch.require_review !== undefined) {
+return json({ ok: false, error: 'Only an admin can change the review setting.' }, 403);
 }
 // Whose cadence: a user edits their own; an admin may edit any teammate's.
 // Everyone can see every cadence (GET /api/cadence-settings/team) but only
