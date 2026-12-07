@@ -6944,8 +6944,11 @@ const a = item.account;
 const statementTo = opsFlow ? String(a.statement_email || a.contact_email || '').trim() : String(a.contact_email || '').trim();
 const to = statementTo.toLowerCase();
 const custName = (a.qbo_parent || a.customer_name || '').trim();
-const key = customerKey(custName) + '|' + to;
-if (!groups[key]) groups[key] = { key: key, name: custName || (a.customer_name || 'your account'), to: statementTo, items: [] };
+// Each IES file is its own QuickBooks company, so the same property under
+// two files gets two statements - never one list mixing G&H and TAS invoices.
+const fileKey = opsFlow ? String(a.integration_id || a.office || '') : '';
+const key = customerKey(custName) + '|' + to + (fileKey ? '|' + fileKey : '');
+if (!groups[key]) groups[key] = { key: key, name: custName || (a.customer_name || 'your account'), to: statementTo, office: a.office || null, items: [] };
 groups[key].items.push(item);
 }
 const weeklyCap = (settings.max_per_week === null || settings.max_per_week === undefined) ? 2 : Number(settings.max_per_week);
@@ -7189,7 +7192,7 @@ const credit = await customerUnappliedCredit(env, settings.tenant_id, regular.ma
 const touchNo = statementsSoFar + 1;
 const subject = (touchNo >= 3 ? 'Reminder ' + touchNo + ': account statement - ' : 'Account statement - ') + group.name + ' (' + regular.length + ' open invoice' + (regular.length === 1 ? '' : 's') + ')';
 const html = cadenceStatementBody(group.name, regular, recipient, settings, ownerSig, now, { touchNo: touchNo, credit: credit, intervalDays: intervalDays });
-await cadenceDeliver(group, regular, 'statement', dayOf, subject, html, threadKeyAccount(group.name), recipient,
+await cadenceDeliver(group, regular, 'statement', dayOf, subject, html, threadKeyAccount(group.name, group.office), recipient,
 function (it) { return 'Outreach via Accounts with account statement (#' + touchNo + ') sent to ' + recipient.label + ' (' + to + ') covering ' + regular.length + ' open invoice' + (regular.length === 1 ? '' : 's') + ', ' + money(total) + '.'; },
 'followup', 'Outreach via Accounts - account statement #' + touchNo + ' (' + regular.length + ' open invoice' + (regular.length === 1 ? '' : 's') + ', ' + money(total) + ') sent automatically to ' + recipient.label + ' (' + to + ')', { viaAccounts: true });
 continue;
@@ -7217,7 +7220,7 @@ continue;
 }
 const subject = 'Account statement - ' + group.name + ' (' + regular.length + ' open invoices)';
 const html = cadenceStatementBody(group.name, regular, recipient, settings, ownerSig, now);
-await cadenceDeliver(group, regular, 'statement', dayOf, subject, html, threadKeyAccount(group.name), recipient,
+await cadenceDeliver(group, regular, 'statement', dayOf, subject, html, threadKeyAccount(group.name, group.office), recipient,
 function (it) { return 'Account statement sent to ' + recipient.label + ' (' + to + ') covering ' + regular.length + ' open invoices, ' + money(total) + '.'; },
 'followup', 'Account statement (' + regular.length + ' open invoices, ' + money(total) + ') sent automatically to ' + recipient.label + ' (' + to + ')');
 }
@@ -7229,11 +7232,14 @@ return summary;
 // customer also has open invoices - never on the statement PDF itself.
 async function customerUnappliedCredit(env, tenantId, accounts) {
 try {
-const names = {};
-(accounts || []).forEach(function (a) { [a.customer_name, a.qbo_parent].forEach(function (n) { if (n) names[String(n).trim()] = 1; }); });
+const names = {}; const integrations = {};
+(accounts || []).forEach(function (a) { [a.customer_name, a.qbo_parent].forEach(function (n) { if (n) names[String(n).trim()] = 1; }); if (a.integration_id) integrations[String(a.integration_id)] = 1; });
 const list = Object.keys(names);
 if (!list.length) return 0;
-const rows = await pgSelect(env, 'unapplied_credits', 'tenant_id=' + pgEq(tenantId) + '&or=(customer_name.' + pgInList(list) + ',parent_name.' + pgInList(list) + ')&select=amount,kind&limit=500') || [];
+// Credit is money held by one QuickBooks company: only the file these
+// invoices are on counts.
+const fileFilter = Object.keys(integrations).length ? '&integration_id=in.(' + Object.keys(integrations).join(',') + ')' : '';
+const rows = await pgSelect(env, 'unapplied_credits', 'tenant_id=' + pgEq(tenantId) + fileFilter + '&or=(customer_name.' + pgInList(list) + ',parent_name.' + pgInList(list) + ')&select=amount,kind&limit=500') || [];
 let total = 0;
 rows.forEach(function (r) { const v = Number(r.amount || 0); if (v > 0) total += v; });
 return Math.round(total * 100) / 100;
@@ -8093,6 +8099,12 @@ try { body = await request.json(); } catch (e) { return json({ ok: false, error:
 const customerName = String(body.customerName || '').trim().slice(0, 200);
 const accounts = await statementAccountsFor(env, user, customerName, body.accountIds);
 if (!accounts.length) return json({ ok: false, error: 'Pick at least one invoice for this customer.' }, 400);
+if (claimsOpsOn(user)) {
+// Each IES file is its own company with its own remit-to details, so one
+// statement never lists invoices from two files.
+const files = {}; accounts.forEach(function (a) { files[String(a.integration_id || a.office || '')] = 1; });
+if (Object.keys(files).length > 1) return json({ ok: false, error: 'These invoices are on more than one IES file. Send one statement per file.' }, 400);
+}
 const blocked = accounts.filter(isDoNotContact);
 if (blocked.length) return json({ ok: false, code: 'do_not_contact', error: dncErrorFor(user) }, 409);
 if (user.role !== 'admin' && user.role !== 'manager' && accounts.some(function (a) { return a.escalated; })) {
@@ -8143,8 +8155,10 @@ const docAtt = await loadSendAttachments(env, user, accounts.map(function (a) { 
 docAtt.attachments.forEach(function (x) { attachments.push(x); });
 skippedDocs = docAtt.skipped;
 }
-// Every statement email to this customer account goes on one thread.
-const acctThreadRow = await threadLoad(env, user.tenant_id, threadKeyAccount(customerName));
+// Every statement email to this customer account goes on one thread, per
+// IES file: a statement never mixes two QuickBooks companies.
+const stmtOffice = accounts[0] ? (accounts[0].office || null) : null;
+const acctThreadRow = await threadLoad(env, user.tenant_id, threadKeyAccount(customerName, stmtOffice));
 const acctJoin = threadJoin(acctThreadRow, mailbox, subject);
 const subjectUsed = acctJoin.subject;
 
@@ -8166,7 +8180,7 @@ result = await sendEmail(env, { to: toList, cc: ccList, subject: subjectUsed, ht
 } catch (e) { result = { ok: false, error: String(e) }; }
 }
 const okSent = !!(result && result.ok);
-if (okSent) await threadRecord(env, user.tenant_id, threadKeyAccount(customerName), mailbox, result, subjectUsed, acctThreadRow);
+if (okSent) await threadRecord(env, user.tenant_id, threadKeyAccount(customerName, stmtOffice), mailbox, result, subjectUsed, acctThreadRow);
 const now = new Date();
 const who = String(user.full_name || user.email || '').slice(0, 130);
 // One comm row per invoice, so the Comms Log, Last Follow-Up and every
@@ -8801,9 +8815,10 @@ if (key.indexOf('acct:') === 0) {
 // A reply on the account-statement thread belongs to every invoice that
 // was on a statement to this customer; if none is on record (older data),
 // every open invoice of the customer.
-const ck = key.slice(5);
+const parts = key.slice(5).split('|');
+const ck = parts[0]; const office = parts[1] || '';
 const rows = await pgSelectAll(env, 'accounts', 'tenant_id=' + pgEq(thread.tenant_id) + '&status=in.(' + CADENCE_OPEN_STATUSES.join(',') + ')&select=*') || [];
-const mine = rows.filter(function (a) { return customerKey(a.customer_name) === ck; });
+const mine = rows.filter(function (a) { return customerKey(a.customer_name) === ck && (!office || String(a.office || '').toLowerCase() === office); });
 if (!mine.length) return [];
 try {
 const ids = mine.map(function (a) { return a.id; });
@@ -8961,7 +8976,9 @@ const dom = (String(fromEmail || '').split('@')[1] || 'claims-collection.net').r
 return '<clms-' + Date.now().toString(36) + '-' + randomToken().slice(0, 14) + '@' + dom + '>';
 }
 function threadKeyInvoice(accountId) { return 'inv:' + String(accountId); }
-function threadKeyAccount(customerName) { return 'acct:' + customerKey(customerName); }
+// One account thread per customer per IES file ('acct:<customer>|<office>');
+// older threads without the office part keep working.
+function threadKeyAccount(customerName, office) { return 'acct:' + customerKey(customerName) + (office ? '|' + String(office).toLowerCase() : ''); }
 async function threadLoad(env, tenantId, key) {
 try { return await pgSelectOne(env, 'email_threads', 'tenant_id=' + pgEq(tenantId) + '&thread_key=' + pgEq(key) + '&select=*'); }
 catch (e) { return null; }
