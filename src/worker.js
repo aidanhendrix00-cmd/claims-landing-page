@@ -6696,6 +6696,51 @@ if (first && what.length) await logUserActivity(env, user, first, 'settings', 'A
 }
 return json({ ok: true, updated: updated });
 }
+// POST /api/accounts/portal-marks { invoiceNumbers: [...], file?, clear? }
+// Marks every matching invoice as uploaded to the vendor portal in one go -
+// the way to bring across the "uploaded" marks a team made in IES, which the
+// IES API does not expose. Matched by invoice number (case-insensitive, with
+// or without an "INV" prefix) within the invoices the user can see; `file`
+// narrows to one IES file when the same number exists in two. Managers and
+// admins; the mark says who imported it.
+async function handlePortalMarksImport(request, env) {
+const user = await getSessionUser(request, env);
+if (!user) return json({ ok: false }, 401);
+if (user.role !== 'admin' && user.role !== 'manager') return json({ ok: false, error: 'Managers and admins import portal marks.' }, 403);
+let body;
+try { body = await request.json(); } catch (e) { return json({ ok: false, error: 'Invalid request body' }, 400); }
+const norm = function (v) { return String(v == null ? '' : v).trim().toUpperCase().replace(/^(?:INV(?:OICE)?)[\s#:-]*/, '').replace(/^#/, '').replace(/\s+/g, ''); };
+const wanted = {};
+(Array.isArray(body.invoiceNumbers) ? body.invoiceNumbers : []).forEach(function (v) { const k = norm(v); if (k && k.length <= 60) wanted[k] = String(v).trim(); });
+const keys = Object.keys(wanted).slice(0, 5000);
+if (!keys.length) return json({ ok: false, error: 'No invoice numbers found in what you pasted.' }, 400);
+const file = body.file ? String(body.file).trim().toLowerCase() : '';
+const clear = body.clear === true;
+// Every open invoice the user can see (closed ones are left alone), then
+// matched in memory so odd spellings still line up.
+let q = 'tenant_id=' + pgEq(user.tenant_id) + '&status=in.(' + CADENCE_OPEN_STATUSES.join(',') + ')' + accountScopeQuery(user) + '&select=id,invoice_number,customer_name,office,portal_uploaded_at';
+if (file) q += '&office=' + pgEq(file);
+const rows = await pgSelectAll(env, 'accounts', q) || [];
+const byKey = {};
+rows.forEach(function (r) { const k = norm(r.invoice_number); if (!k) return; (byKey[k] = byKey[k] || []).push(r); });
+const ids = []; const matched = []; const unmatched = []; const ambiguous = [];
+keys.forEach(function (k) {
+const hits = byKey[k] || [];
+if (!hits.length) { unmatched.push(wanted[k]); return; }
+if (hits.length > 1 && !file) { ambiguous.push({ number: wanted[k], files: hits.map(function (h) { return h.office; }) }); }
+hits.forEach(function (h) { ids.push(h.id); matched.push({ id: h.id, number: h.invoice_number, customer: h.customer_name, file: h.office, already: !!h.portal_uploaded_at }); });
+});
+const now = new Date().toISOString();
+const by = clear ? null : ('Imported from IES by ' + String(user.full_name || user.email || '').slice(0, 120));
+let updated = 0;
+for (let i = 0; i < ids.length; i += 150) {
+const chunk = ids.slice(i, i + 150);
+await pgUpdate(env, 'accounts', 'tenant_id=' + pgEq(user.tenant_id) + '&id=in.(' + chunk.join(',') + ')', { portal_uploaded_at: clear ? null : now, portal_uploaded_by: by, updated_at: now });
+updated += chunk.length;
+}
+if (updated) { try { await logUserActivity(env, user, null, 'update', (clear ? 'Cleared the vendor-portal mark on ' : 'Imported vendor-portal marks from IES for ') + updated + ' invoice' + (updated === 1 ? '' : 's') + (file ? ' (' + file + ')' : '') + '.'); } catch (e) {} }
+return json({ ok: true, updated: updated, matched: matched.length, alreadyMarked: matched.filter(function (m) { return m.already; }).length, unmatched: unmatched, ambiguous: ambiguous, sample: matched.slice(0, 8) });
+}
 async function handleInvoiceUpdate(request, env) {
 const user = await getSessionUser(request, env);
 if (!user) return json({ ok: false }, 401);
@@ -12978,6 +13023,9 @@ return handleIntegrationRequest(request, env);
 }
 if (url.pathname === '/api/invoices/reply' && request.method === 'POST') {
 return handleInvoiceReply(request, env);
+}
+if (url.pathname === '/api/accounts/portal-marks' && request.method === 'POST') {
+return handlePortalMarksImport(request, env);
 }
 if (url.pathname === '/api/accounts/bulk-settings' && request.method === 'POST') {
 return handleAccountBulkUpdate(request, env);
