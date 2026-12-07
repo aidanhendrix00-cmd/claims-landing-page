@@ -299,6 +299,28 @@ function tenantLogoMarkup(theme) {
 function requiresOwnSender(t) {
   return tenantSettingsOf(t).requireOwnSender === true;
 }
+// Whether emails mention the customer's unapplied payments / credit memos
+// (tenants.settings.creditInEmails). Off by default: payers asked about it.
+function creditInEmails(t) {
+  return tenantSettingsOf(t).creditInEmails === true;
+}
+// POST /api/company/settings { creditInEmails } - the few company-wide
+// preferences a company admin sets from the dashboard.
+async function handleCompanySettingsSave(request, env) {
+  const user = await getSessionUser(request, env);
+  if (!user) return json({ ok: false }, 401);
+  if (user.role !== 'admin') return json({ ok: false, error: 'Only an admin can change company settings.' }, 403);
+  let body;
+  try { body = await request.json(); } catch (e) { return json({ ok: false, error: 'Invalid request body' }, 400); }
+  const current = await pgSelectOne(env, 'tenants', 'id=' + pgEq(user.tenant_id) + '&select=settings');
+  const next = Object.assign({}, tenantSettingsOf(current || {}));
+  let changed = false;
+  if (typeof body.creditInEmails === 'boolean') { if (body.creditInEmails) next.creditInEmails = true; else delete next.creditInEmails; changed = true; }
+  if (!changed) return json({ ok: false, error: 'Nothing to update' }, 400);
+  await pgUpdate(env, 'tenants', 'id=' + pgEq(user.tenant_id), { settings: Object.keys(next).length ? next : null });
+  try { await logUserActivity(env, user, null, 'settings', 'Company setting: mention unapplied credit in emails ' + (next.creditInEmails ? 'on' : 'off') + '.'); } catch (e) {}
+  return json({ ok: true, creditInEmails: next.creditInEmails === true });
+}
 function hexToRgb(hex) {
   const n = parseInt(hex.slice(1), 16);
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
@@ -1596,8 +1618,17 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   '<div class="acct-field"><label>Phone</label><input type="tel" id="senderPhone" maxlength="40" placeholder="(214) 555-0100" style="width:100%;font-family:inherit;font-size:14.5px;padding:9px 11px;border:1.5px solid #E5E0D2;border-radius:8px;"></div> ' +
   '<div class="acct-field"><label>Replies go to</label><input type="email" id="replyTo" placeholder="Your email address" style="width:100%;font-family:inherit;font-size:14.5px;padding:9px 11px;border:1.5px solid #E5E0D2;border-radius:8px;"></div> ' +
   '</div> ' +
-  '<div style="margin-top:14px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#615D53;">Signature preview</div> ' +
-  '<div id="identityPreview" style="margin-top:6px;padding:12px 14px;border:1px dashed #E5E0D2;border-radius:8px;background:#FBFAF6;font-size:13.5px;line-height:1.5;white-space:pre-line;"></div> ' +
+  '<div style="margin-top:16px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#615D53;">My signature image</div> ' +
+  '<div class="acct-card-sub" style="margin-top:4px;">Upload a screenshot or image file of the signature you use today (PNG or JPEG, with your company logo, name and email). clAIms trims the edges, cleans the background and sharpens it, then signs every email with it in place of the typed lines above.</div> ' +
+  '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px;"> ' +
+  '<input type="file" id="sigImageFile" accept="image/png,image/jpeg,image/webp" style="font-size:13px;max-width:100%;"> ' +
+  '<button class="btn-dark" id="sigImageUploadBtn" type="button">Upload my signature</button> ' +
+  '<button class="btn-outline btn-sm" id="sigImageRemoveBtn" type="button" style="display:none;">Remove image</button> ' +
+  '</div> ' +
+  '<div id="sigImageNote" style="display:none;font-size:12.5px;margin-top:8px;"></div> ' +
+  '<div style="margin-top:14px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#615D53;">What my signature looks like</div> ' +
+  '<div class="acct-card-sub" style="margin-top:4px;">Exactly as it appears at the bottom of every email you send, manual or automated.</div> ' +
+  '<div id="identityPreview" style="margin-top:6px;padding:14px 16px;border:1px dashed #E5E0D2;border-radius:8px;background:#fff;font-size:14px;line-height:1.5;font-family:Arial,Helvetica,sans-serif;color:#171717;"></div> ' +
   '<div class="freq-note">Every follow-up, NOIL, and demand letter is signed by you and your company. Customers never see the clAIms platform name in a message.</div> ' +
   '<div id="identitySavedNote" style="display:none;font-size:12.5px;color:#1E5245;margin-top:10px;">&#10003; Saved &mdash; your signature is on every email you send from now on.</div> ' +
   '<div id="identityErrNote" style="display:none;font-size:12.5px;color:#B3261E;margin-top:10px;"></div> ' +
@@ -1997,8 +2028,63 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   '    var c=[]; var ph=v("senderPhone"); if(ph) c.push(ph); var em=v("replyTo")||me.email||""; if(em) c.push(em); if(c.length) lines.push(c.join("  |  ")); ' +
   '    return "Thank you,\\n\\n"+lines.join("\\n"); ' +
   '  } ' +
-  '  function updateIdentityPreview(){ var el=document.getElementById("identityPreview"); if(el) el.textContent=identityPreviewText(); } ' +
+  '  function identityPreviewHtml(){ ' +
+  '    var f=state.freq||{}; var lines=identityPreviewText().split("\\n"); var body="<div>"+esc(lines[0])+"</div><div>&nbsp;</div>"; ' +
+  '    if(f.signatureImage && f.signatureToken){ var w=f.sigW>0?Math.min(520,Math.round(f.sigW/2)):520; if(w<120) w=Math.min(520,Math.max(120,f.sigW||120)); var h=(f.sigW>0&&f.sigH>0)?Math.round(f.sigH*w/f.sigW):null; ' +
+  '      return body+"<img src=\\"/sig/"+esc(f.signatureToken)+".png?v="+esc(String(f.sigVersion||""))+"\\" alt=\\"My signature\\" width=\\""+w+"\\""+(h?" height=\\""+h+"\\"":"")+" style=\\"display:block;border:0;max-width:100%;height:auto;\\">"; } ' +
+  '    var rest=lines.slice(2); if(!rest.length) return body; ' +
+  '    return body+"<div><strong>"+esc(rest[0])+"</strong>"+rest.slice(1).map(function(l){ return "<br><span style=\\"color:#615D53;\\">"+esc(l)+"</span>"; }).join("")+"</div>"; ' +
+  '  } ' +
+  '  function updateIdentityPreview(){ var el=document.getElementById("identityPreview"); if(el) el.innerHTML=identityPreviewHtml(); var rm=document.getElementById("sigImageRemoveBtn"); if(rm) rm.style.display=(state.freq&&state.freq.signatureImage)?"inline-flex":"none"; } ' +
+  // Tidy the uploaded picture before it goes anywhere: flatten onto white,
+  // snap near-white pixels to white (screenshot noise, JPEG haze), trim the
+  // empty margins, and scale to at most 1040px wide (shown at half size, so
+  // it stays sharp on retina screens). Returns a PNG blob with its size.
+  '  function cleanSignatureImage(file){ ' +
+  '    return new Promise(function(resolve,reject){ ' +
+  '      var url=URL.createObjectURL(file); var img=new Image(); ' +
+  '      img.onload=function(){ ' +
+  '        try{ ' +
+  '          var W=img.naturalWidth, H=img.naturalHeight; if(!W||!H) throw new Error("bad"); ' +
+  '          var c=document.createElement("canvas"); c.width=W; c.height=H; var x=c.getContext("2d"); x.fillStyle="#fff"; x.fillRect(0,0,W,H); x.drawImage(img,0,0); ' +
+  '          var d=x.getImageData(0,0,W,H); var p=d.data; var minX=W,minY=H,maxX=-1,maxY=-1; ' +
+  '          for(var y=0;y<H;y++){ for(var i=0;i<W;i++){ var o=(y*W+i)*4; var r=p[o],g=p[o+1],b=p[o+2]; if(r>238&&g>238&&b>238){ p[o]=255;p[o+1]=255;p[o+2]=255; } else { if(i<minX)minX=i; if(i>maxX)maxX=i; if(y<minY)minY=y; if(y>maxY)maxY=y; } p[o+3]=255; } } ' +
+  '          if(maxX<0){ throw new Error("blank"); } ' +
+  '          x.putImageData(d,0,0); ' +
+  '          var pad=Math.round(Math.max(6,Math.min(W,H)*0.02)); var sx=Math.max(0,minX-pad), sy=Math.max(0,minY-pad), sw=Math.min(W,maxX+pad+1)-sx, sh=Math.min(H,maxY+pad+1)-sy; ' +
+  '          var tw=Math.min(sw,1040); var th=Math.round(sh*tw/sw); ' +
+  '          var out=document.createElement("canvas"); out.width=tw; out.height=th; var ox=out.getContext("2d"); ox.imageSmoothingEnabled=true; ox.imageSmoothingQuality="high"; ox.fillStyle="#fff"; ox.fillRect(0,0,tw,th); ox.drawImage(c,sx,sy,sw,sh,0,0,tw,th); ' +
+  '          out.toBlob(function(blob){ URL.revokeObjectURL(url); if(!blob) reject(new Error("encode")); else resolve({blob:blob,width:tw,height:th}); },"image/png"); ' +
+  '        }catch(e){ URL.revokeObjectURL(url); reject(e); } ' +
+  '      }; ' +
+  '      img.onerror=function(){ URL.revokeObjectURL(url); reject(new Error("load")); }; ' +
+  '      img.src=url; ' +
+  '    }); ' +
+  '  } ' +
+  '  function wireSignatureImage(){ ' +
+  '    var up=document.getElementById("sigImageUploadBtn"), rm=document.getElementById("sigImageRemoveBtn"), fileEl=document.getElementById("sigImageFile"), note=document.getElementById("sigImageNote"); ' +
+  '    if(!up||up.dataset.wired) return; up.dataset.wired="1"; ' +
+  '    function say(msg,bad){ note.style.color=bad?"#B3261E":"#1E5245"; note.textContent=msg; note.style.display="block"; } ' +
+  '    up.addEventListener("click",function(){ ' +
+  '      var f=fileEl&&fileEl.files&&fileEl.files[0]; if(!f){ say("Choose a PNG or JPEG of your signature first.",true); return; } ' +
+  '      if(f.size>12*1024*1024){ say("That image is too large - keep it under 12 MB.",true); return; } ' +
+  '      up.disabled=true; up.textContent="Cleaning up\u2026"; ' +
+  '      cleanSignatureImage(f).then(function(r){ ' +
+  '        up.textContent="Uploading\u2026"; var fd=new FormData(); fd.append("file",r.blob,"signature.png"); fd.append("width",String(r.width)); fd.append("height",String(r.height)); ' +
+  '        return fetch("/api/signature-image",{method:"POST",credentials:"same-origin",body:fd}).then(function(x){return x.json();}); ' +
+  '      }).then(function(d){ ' +
+  '        up.disabled=false; up.textContent="Upload my signature"; ' +
+  '        if(d&&d.ok&&d.settings){ applyFreq(d.settings); state.freq.sigVersion=Date.now(); fileEl.value=""; updateIdentityPreview(); say("\u2713 Your signature image is on every email you send from now on."); } ' +
+  '        else say((d&&d.error)||"Could not upload that image.",true); ' +
+  '      }).catch(function(e){ up.disabled=false; up.textContent="Upload my signature"; say(String(e&&e.message)==="blank"?"That image looks blank - try a screenshot that shows your signature.":"Could not read that image. Try a PNG or JPEG screenshot of your signature.",true); }); ' +
+  '    }); ' +
+  '    rm.addEventListener("click",function(){ ' +
+  '      rm.disabled=true; ' +
+  '      fetch("/api/signature-image",{method:"DELETE",credentials:"same-origin"}).then(function(x){return x.json();}).then(function(d){ rm.disabled=false; if(d&&d.ok){ applyFreq(d.settings||{}); updateIdentityPreview(); say("Image removed - emails sign with the typed lines above again."); } else say((d&&d.error)||"Could not remove the image.",true); }).catch(function(){ rm.disabled=false; say("Could not remove the image.",true); }); ' +
+  '    }); ' +
+  '  } ' +
   '  function renderIdentity(){ ' +
+  '    wireSignatureImage(); ' +
   '    var f=state.freq||{}; ' +
   '    freqSet("senderName",function(el){ el.value=f.senderName||""; el.disabled=false; }); ' +
   '    freqSet("senderTitle",function(el){ el.value=f.senderTitle||""; el.disabled=false; }); ' +
@@ -2031,7 +2117,8 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   '      days:(Array.isArray(row.contact_days)?row.contact_days:[1,3,5,7,10,15,25]).map(function(d){return parseInt(d,10);}).filter(function(d){return d>=1&&d<=30;}), ' +
   '      noilDay:row.noil_day||null, demandDay:row.demand_letter_day||null, ' +
   '      quietStart:row.quiet_start||"", quietEnd:row.quiet_end||"", maxPerWeek:row.max_per_week||2, ' +
-  '      timeZone:row.time_zone||"America/Chicago", senderName:row.sender_name||"", senderTitle:row.sender_title||"", senderPhone:row.sender_phone||"", replyTo:row.reply_to||"" ' +
+  '      timeZone:row.time_zone||"America/Chicago", senderName:row.sender_name||"", senderTitle:row.sender_title||"", senderPhone:row.sender_phone||"", replyTo:row.reply_to||"", ' +
+  '      signatureImage:!!row.signature_image_path, signatureToken:row.signature_token||"", sigW:Number(row.signature_image_w||0), sigH:Number(row.signature_image_h||0), sigVersion:(state.freq&&state.freq.sigVersion)||"" ' +
   '    }; ' +
   '  } ' +
   '  function loadFreq(){ ' +
@@ -6291,8 +6378,13 @@ const accountId = url.searchParams.get('accountId');
 if (!accountId) return json({ ok: false, error: 'accountId is required' }, 400);
 const account = await accountForUser(env, user, accountId);
 if (!account) return json({ ok: false, error: 'Account not found' }, 404);
-const rows = await pgSelect(env, 'documents', 'account_id=' + pgEq(accountId) + '&tenant_id=' + pgEq(user.tenant_id) + '&select=*&order=created_at.asc');
-return json({ ok: true, documents: (rows || []).map(documentToJson) });
+// Stored uploads and the invoice's IES attachments, fetched side by side.
+const full = await pgSelectOne(env, 'accounts', 'id=' + pgEq(account.id) + '&select=id,tenant_id,integration_id,external_id');
+const results = await Promise.all([
+pgSelect(env, 'documents', 'account_id=' + pgEq(accountId) + '&tenant_id=' + pgEq(user.tenant_id) + '&select=*&order=created_at.asc'),
+qboInvoiceAttachments(env, full).catch(function () { return []; })
+]);
+return json({ ok: true, documents: (results[1] || []).concat((results[0] || []).map(documentToJson)) });
 }
 
 // Bookkeeping that nobody waits for (outbox, activity, the change probe)
@@ -6363,6 +6455,23 @@ if (!user) return json({ ok: false }, 401);
 const url = new URL(request.url);
 const id = url.searchParams.get('id');
 if (!id) return json({ ok: false, error: 'id is required' }, 400);
+const ies = parseIesDocId(id);
+if (ies) {
+// An IES attachment: the caller names the invoice it is on, which must be
+// theirs to see and must live in that company file.
+const accountId = url.searchParams.get('accountId');
+const account = accountId ? await accountForUser(env, user, accountId) : null;
+if (!account) return json({ ok: false, error: 'Document not found' }, 404);
+const full = await pgSelectOne(env, 'accounts', 'id=' + pgEq(account.id) + '&select=id,tenant_id,integration_id,external_id');
+if (!full || String(full.integration_id) !== String(ies.integrationId)) return json({ ok: false, error: 'Document not found' }, 404);
+let doc = null;
+try { doc = (await qboInvoiceAttachments(env, full)).find(function (d) { return d.id === id; }) || null; } catch (e) { doc = null; }
+if (!doc) return json({ ok: false, error: 'That attachment is no longer on the invoice in IES.' }, 404);
+let link = null;
+try { link = await qboAttachmentDownloadUrl(env, user.tenant_id, ies.integrationId, ies.attachableId); } catch (e) { link = null; }
+if (!link) return json({ ok: false, error: 'Could not open that attachment from IES just now.' }, 502);
+return json({ ok: true, url: link, name: doc.name });
+}
 const row = await pgSelectOne(env, 'documents', 'id=' + pgEq(id) + '&tenant_id=' + pgEq(user.tenant_id) + '&select=*');
 if (!row) return json({ ok: false, error: 'Document not found' }, 404);
 const signed = await storageSignedUrl(env, row.storage_path, 300);
@@ -7224,7 +7333,9 @@ if (settings.require_review || !to || noOwnSender) {
 await cadenceHold(group, regular, 'statement', dayOf, recipient, touchWord + ' account statement due (' + regular.length + ' open invoice' + (regular.length === 1 ? '' : 's') + ', ' + money(total) + ')');
 continue;
 }
-const credit = await customerUnappliedCredit(env, settings.tenant_id, regular.map(function (it) { return it.account; }));
+// The unapplied-credit sentence is off unless the company switched it on
+// (Automations -> Mention unapplied credit): it prompted questions from payers.
+const credit = creditInEmails(cadenceTenant) ? await customerUnappliedCredit(env, settings.tenant_id, regular.map(function (it) { return it.account; })) : 0;
 const touchNo = statementsSoFar + 1;
 const subject = (touchNo >= 3 ? 'Reminder ' + touchNo + ': account statement - ' : 'Account statement - ') + group.name + ' (' + regular.length + ' open invoice' + (regular.length === 1 ? '' : 's') + ')';
 const html = cadenceStatementBody(group.name, regular, recipient, settings, ownerSig, now, { touchNo: touchNo, credit: credit, intervalDays: intervalDays });
@@ -7376,7 +7487,8 @@ if (!user) return json({ ok: false }, 401);
 const row = await pgSelectOne(env, 'cadence_settings',
 'tenant_id=' + pgEq(user.tenant_id) + '&user_id=' + pgEq(user.id) + '&select=*');
 const settings = row || Object.assign({ tenant_id: user.tenant_id, user_id: user.id }, CADENCE_DEFAULTS);
-return json({ ok: true, settings: settings, signature: buildSignature(settings, user, user.company_name, null).text });
+const sig = buildSignature(settings, user, user.company_name, null);
+return json({ ok: true, settings: settings, signature: sig.text, signatureHtml: sig.html, image: sig.image });
 }
 
 // ---- Per-user messaging identity (signature) --------------------------------
@@ -7399,10 +7511,84 @@ const contact = [];
 const phone = clean(settings.sender_phone, 40); if (phone) contact.push(phone);
 const replyEmail = clean(settings.reply_to, 200) || clean(mailboxEmail, 200) || email; if (replyEmail) contact.push(replyEmail);
 if (contact.length) lines.push(contact.join('  |  '));
-const html = '<div style="margin:0;line-height:1.5;color:#171717;font-family:Arial,Helvetica,sans-serif;font-size:14px;">' +
+const textHtml = '<div style="margin:0;line-height:1.5;color:#171717;font-family:Arial,Helvetica,sans-serif;font-size:14px;">' +
 '<strong>' + escapeHtml(lines[0]) + '</strong>' +
 lines.slice(1).map(function (l) { return '<br><span style="color:#615D53;">' + escapeHtml(l) + '</span>'; }).join('') + '</div>';
-return { name: name, lines: lines, text: lines.join('\n'), html: html, email: replyEmail || '', phone: phone || '' };
+// An uploaded signature (their real one, as an image) replaces the typed
+// lines in the email; the lines stay as the plain-text form and the alt text.
+const img = signatureImageOf(settings);
+const html = img
+? '<div style="margin:0;"><img src="' + img.url + '" alt="' + escapeHtml(lines.join(' | ')) + '" width="' + img.width + '"' + (img.height ? ' height="' + img.height + '"' : '') + ' style="display:block;border:0;max-width:100%;height:auto;"></div>'
+: textHtml;
+return { name: name, lines: lines, text: lines.join('\n'), html: html, textHtml: textHtml, image: img, email: replyEmail || '', phone: phone || '' };
+}
+// The uploaded signature image on a cadence_settings row: served publicly at
+// /sig/<token>.png (mail clients fetch it without a session), stored under
+// the documents bucket. Shown at most 520px wide so it sits like a normal
+// signature; taller uploads keep their proportions.
+const SIG_MAX_WIDTH = 520;
+function signatureImageOf(settings) {
+if (!settings || !settings.signature_token || !settings.signature_image_path) return null;
+const w0 = Number(settings.signature_image_w || 0), h0 = Number(settings.signature_image_h || 0);
+// Uploads are stored at 2x for sharp rendering, so they display at half size.
+let width = w0 > 0 ? Math.round(w0 / 2) : SIG_MAX_WIDTH;
+if (width > SIG_MAX_WIDTH) width = SIG_MAX_WIDTH;
+if (width < 120) width = Math.min(SIG_MAX_WIDTH, Math.max(120, w0 || 120));
+const height = (w0 > 0 && h0 > 0) ? Math.round(h0 * width / w0) : null;
+return { url: SITE_URL + '/sig/' + settings.signature_token + '.png', width: width, height: height, path: settings.signature_image_path };
+}
+// POST /api/signature-image (multipart: file) stores the user's own signature
+// image; DELETE removes it. The browser trims and flattens the picture before
+// sending, so what arrives is a clean PNG.
+const SIG_MAX_BYTES = 3 * 1024 * 1024;
+async function handleSignatureImageUpload(request, env) {
+const user = await getSessionUser(request, env);
+if (!user) return json({ ok: false }, 401);
+let form;
+try { form = await request.formData(); } catch (e) { return json({ ok: false, error: 'Expected an image upload.' }, 400); }
+const file = form.get('file');
+if (!file || typeof file === 'string' || !file.arrayBuffer) return json({ ok: false, error: 'Choose an image of your signature.' }, 400);
+const type = String(file.type || '').toLowerCase();
+if (type !== 'image/png' && type !== 'image/jpeg') return json({ ok: false, error: 'Upload a PNG or JPEG image.' }, 400);
+if (!(file.size > 0)) return json({ ok: false, error: 'That file appears to be empty.' }, 400);
+if (file.size > SIG_MAX_BYTES) return json({ ok: false, error: 'Signature images must be 3 MB or smaller.' }, 413);
+const w = parseInt(form.get('width'), 10) || 0, h = parseInt(form.get('height'), 10) || 0;
+const bytes = await file.arrayBuffer();
+const path = 'signatures/tenant_' + user.tenant_id + '/user_' + user.id + '_' + Date.now() + '.png';
+const up = await storageUpload(env, path, bytes, 'image/png');
+if (!up.ok) return json({ ok: false, error: up.error }, 502);
+const existing = await pgSelectOne(env, 'cadence_settings', 'tenant_id=' + pgEq(user.tenant_id) + '&user_id=' + pgEq(user.id) + '&select=id,signature_image_path,signature_token');
+const patch = { signature_image_path: path, signature_token: existing && existing.signature_token ? existing.signature_token : randomToken(), signature_image_w: w || null, signature_image_h: h || null };
+if (existing) await pgUpdate(env, 'cadence_settings', 'id=' + pgEq(existing.id), patch);
+else await pgInsert(env, 'cadence_settings', Object.assign({}, CADENCE_DEFAULTS, patch, { tenant_id: user.tenant_id, user_id: user.id }));
+if (existing && existing.signature_image_path && existing.signature_image_path !== path) { try { await storageDelete(env, existing.signature_image_path); } catch (e) {} }
+const row = await pgSelectOne(env, 'cadence_settings', 'tenant_id=' + pgEq(user.tenant_id) + '&user_id=' + pgEq(user.id) + '&select=*');
+const sig = buildSignature(row, user, user.company_name, null);
+return json({ ok: true, settings: row, signature: sig.text, signatureHtml: sig.html, image: sig.image });
+}
+async function handleSignatureImageDelete(request, env) {
+const user = await getSessionUser(request, env);
+if (!user) return json({ ok: false }, 401);
+const existing = await pgSelectOne(env, 'cadence_settings', 'tenant_id=' + pgEq(user.tenant_id) + '&user_id=' + pgEq(user.id) + '&select=id,signature_image_path');
+if (existing) {
+await pgUpdate(env, 'cadence_settings', 'id=' + pgEq(existing.id), { signature_image_path: null, signature_image_w: null, signature_image_h: null });
+if (existing.signature_image_path) { try { await storageDelete(env, existing.signature_image_path); } catch (e) {} }
+}
+const row = await pgSelectOne(env, 'cadence_settings', 'tenant_id=' + pgEq(user.tenant_id) + '&user_id=' + pgEq(user.id) + '&select=*');
+const sig = buildSignature(row || Object.assign({ tenant_id: user.tenant_id, user_id: user.id }, CADENCE_DEFAULTS), user, user.company_name, null);
+return json({ ok: true, settings: row, signature: sig.text, signatureHtml: sig.html, image: null });
+}
+// GET /sig/<token>.png - the image itself, for mail clients. The token is a
+// 64-hex secret per user; nothing else about the account is exposed.
+async function handleSignatureImageServe(request, env, token) {
+if (!/^[0-9a-f]{32,128}$/.test(String(token || ''))) return new Response('Not found', { status: 404 });
+const row = await pgSelectOne(env, 'cadence_settings', 'signature_token=' + pgEq(token) + '&select=signature_image_path');
+if (!row || !row.signature_image_path) return new Response('Not found', { status: 404 });
+const res = await fetch(env.SUPABASE_URL + '/storage/v1/object/' + DOC_BUCKET + '/' + row.signature_image_path, {
+headers: { 'apikey': env.SUPABASE_SERVICE_KEY, 'Authorization': 'Bearer ' + env.SUPABASE_SERVICE_KEY } });
+if (!res.ok) return new Response('Not found', { status: 404 });
+const bytes = await res.arrayBuffer();
+return new Response(bytes, { status: 200, headers: { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400', 'Content-Disposition': 'inline; filename="signature.png"' } });
 }
 // Plain text the user approved (an AI draft, a hand-written message, a merged
 // template) rendered as real email HTML: one <p> per paragraph, <br> for a
@@ -7460,7 +7646,17 @@ return '<p style="' + EMAIL_P_STYLE + '">' + escapeHtml(p).replace(/\n/g, '<br>'
 // carries it is left alone).
 function bodyWithSignature(text, sig) {
 const flat = function (v) { return String(v || '').replace(/\s+/g, ' ').trim().toLowerCase(); };
-const already = flat(text).indexOf(flat(sig.text)) !== -1;
+let already = flat(text).indexOf(flat(sig.text)) !== -1;
+// With an uploaded signature image, the typed lines at the end of the body
+// (name, title, company, phone | email) come out so the image signs instead
+// of a text signature followed by a picture of the same thing.
+if (already && sig.image) {
+const want = {}; (sig.lines || []).forEach(function (l) { want[flat(l)] = 1; });
+const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+let end = lines.length;
+while (end > 0 && (!lines[end - 1].trim() || want[flat(lines[end - 1])])) end--;
+if (end < lines.length) { text = lines.slice(0, end).join('\n'); already = flat(text).indexOf(flat(sig.text)) !== -1; }
+}
 return '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#171717;max-width:600px;">' +
 emailTextToHtml(text) + (already ? '' : sig.html) + '</div>';
 }
@@ -8660,6 +8856,81 @@ const num = account.invoice_number || ('INV-' + (10000 + Number(account.id)));
 const filename = ('Invoice ' + num + ' - ' + String(account.customer_name || 'customer')).replace(/[^A-Za-z0-9 ._()-]+/g, '_').slice(0, 120) + '.pdf';
 return { bytes: bytes, filename: filename, contentType: 'application/pdf' };
 }
+// The IES / QuickBooks company file an invoice lives in, and its id there.
+async function qboInvoiceLink(env, account) {
+if (!account || !account.integration_id || !account.external_id) return null;
+let conn = null;
+try { conn = (await qboLoadConns(env, 'tenant_id=' + pgEq(account.tenant_id) + '&id=' + pgEq(account.integration_id)))[0] || null; } catch (e) { conn = null; }
+if (!conn || !conn.cfg || !conn.cfg.realmId) return null;
+const prefix = qboExtPrefix(conn);
+const ext = String(account.external_id);
+if (ext.indexOf(prefix) !== 0) return null;
+const qboId = ext.slice(prefix.length).replace(/[^0-9]/g, '');
+return qboId ? { conn: conn, qboId: qboId } : null;
+}
+// Files the team attached to the invoice inside IES (the Attachments box on
+// the invoice in QuickBooks). Listed live from the company file so what was
+// uploaded there is on the invoice here too - read-only: they are managed in
+// IES, and clAIms' own uploads sit beside them. Ids are "ies-<file>-<id>".
+function iesDocId(integrationId, attachableId) { return 'ies-' + integrationId + '-' + attachableId; }
+function parseIesDocId(id) { const m = /^ies-([0-9]+)-([0-9]+)$/.exec(String(id || '')); return m ? { integrationId: m[1], attachableId: m[2] } : null; }
+function isIesDocId(id) { return !!parseIesDocId(id); }
+async function qboInvoiceAttachments(env, account) {
+const link = await qboInvoiceLink(env, account);
+if (!link) return [];
+const rows = await qboQuery(env, link.conn, 'Attachable', "AttachableRef.EntityRef.Type = 'Invoice' AND AttachableRef.EntityRef.value = " + qboQuote(link.qboId), 1, 100);
+return (rows || []).filter(function (r) { return r && r.Id && r.FileName; }).map(function (r) {
+return {
+id: iesDocId(link.conn.id, r.Id), accountId: account.id, name: String(r.FileName).slice(0, 200), kind: 'IES attachment', label: r.Note ? String(r.Note).slice(0, 120) : null,
+contentType: r.ContentType || null, size: r.Size || null, createdAt: (r.MetaData && r.MetaData.CreateTime) || null, auto: true, source: 'ies', readonly: true
+};
+});
+}
+// A fresh, short-lived download link for one IES attachment (the token on the
+// company file authorises it; the link itself needs no sign-in).
+async function qboAttachmentDownloadUrl(env, tenantId, integrationId, attachableId) {
+const conn = (await qboLoadConns(env, 'tenant_id=' + pgEq(tenantId) + '&id=' + pgEq(integrationId)))[0] || null;
+if (!conn || !conn.cfg || !conn.cfg.realmId) return null;
+for (let attempt = 0; attempt < 2; attempt++) {
+const token = await qboAccessToken(env, conn);
+const url = qboApiBase(env) + '/v3/company/' + encodeURIComponent(conn.cfg.realmId) + '/download/' + encodeURIComponent(String(attachableId).replace(/[^0-9]/g, '')) + '?minorversion=' + QBO_MINOR_VERSION;
+const res = await fetch(url, { headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'text/plain' } });
+if (res.status === 401 && attempt === 0) { conn._access = null; conn.cfg.accessExpiresAt = null; continue; }
+if (!res.ok) return null;
+const text = (await res.text()).trim().replace(/^"|"$/g, '');
+return /^https:\/\//i.test(text) ? text : null;
+}
+return null;
+}
+// Attachment entries for the IES attachments the sender ticked, each checked
+// against the accounts the message is about so an id from another file or
+// invoice can never ride along.
+async function iesSendAttachments(env, user, accounts, documentIds, alreadyBytes) {
+const wanted = (Array.isArray(documentIds) ? documentIds : []).map(parseIesDocId).filter(Boolean).slice(0, 10);
+const attachments = []; const skipped = []; let total = Number(alreadyBytes || 0);
+if (!wanted.length) return { attachments: attachments, skipped: skipped, bytes: total };
+const byFile = {};
+for (const a of (accounts || [])) {
+if (!a || !a.integration_id) continue;
+if (!byFile[String(a.integration_id)]) { try { byFile[String(a.integration_id)] = await qboInvoiceAttachments(env, a); } catch (e) { byFile[String(a.integration_id)] = []; } }
+else { try { (await qboInvoiceAttachments(env, a)).forEach(function (d) { byFile[String(a.integration_id)].push(d); }); } catch (e) {} }
+}
+for (const w of wanted) {
+const doc = (byFile[w.integrationId] || []).find(function (d) { return d.id === iesDocId(w.integrationId, w.attachableId); });
+if (!doc) { skipped.push('IES attachment ' + w.attachableId); continue; }
+try {
+const url = await qboAttachmentDownloadUrl(env, user.tenant_id, w.integrationId, w.attachableId);
+if (!url) { skipped.push(doc.name); continue; }
+const res = await fetch(url);
+if (!res.ok) { skipped.push(doc.name); continue; }
+const bytes = await res.arrayBuffer();
+if (total + bytes.byteLength > ATTACH_TOTAL_LIMIT) { skipped.push(doc.name); continue; }
+total += bytes.byteLength;
+attachments.push({ filename: doc.name, contentType: doc.contentType || 'application/octet-stream', base64: bytesToBase64(bytes) });
+} catch (e) { skipped.push(doc.name); }
+}
+return { attachments: attachments, skipped: skipped, bytes: total };
+}
 // GET /api/accounts/invoice-pdf?id=<account id>: streams the IES PDF to the
 // browser (inline, so it opens in a tab). Scoped like every other account read.
 async function handleInvoicePdf(request, env) {
@@ -8692,13 +8963,21 @@ return out;
 // alreadyBytes counts attachments added before these so the total stays
 // under the limit.
 async function loadSendAttachments(env, user, accountId, documentIds, alreadyBytes) {
-const ids = (Array.isArray(documentIds) ? documentIds : []).map(function (v) { return String(v); }).filter(function (v) { return /^[0-9]+$/.test(v); }).slice(0, 10);
-if (!ids.length) return { attachments: [], skipped: [] };
+const all = (Array.isArray(documentIds) ? documentIds : []).map(function (v) { return String(v); });
+const ids = all.filter(function (v) { return /^[0-9]+$/.test(v); }).slice(0, 10);
+const iesIds = all.filter(isIesDocId);
+if (!ids.length && !iesIds.length) return { attachments: [], skipped: [] };
 const acctIds = (Array.isArray(accountId) ? accountId : [accountId]).map(function (v) { return String(v); }).filter(function (v) { return /^[0-9]+$/.test(v); });
 if (!acctIds.length) return { attachments: [], skipped: [] };
 const acctFilter = acctIds.length === 1 ? '&account_id=' + pgEq(acctIds[0]) : '&account_id=in.(' + acctIds.join(',') + ')';
-const rows = await pgSelect(env, 'documents', 'tenant_id=' + pgEq(user.tenant_id) + acctFilter + '&id=in.(' + ids.join(',') + ')&select=id,file_name,content_type,size_bytes,storage_path') || [];
+const rows = ids.length ? (await pgSelect(env, 'documents', 'tenant_id=' + pgEq(user.tenant_id) + acctFilter + '&id=in.(' + ids.join(',') + ')&select=id,file_name,content_type,size_bytes,storage_path') || []) : [];
 const attachments = []; const skipped = []; let total = Number(alreadyBytes || 0);
+if (iesIds.length) {
+// IES attachments ticked in the draft, checked against these invoices.
+const accts = await pgSelect(env, 'accounts', 'tenant_id=' + pgEq(user.tenant_id) + '&id=in.(' + acctIds.join(',') + ')&select=id,tenant_id,integration_id,external_id') || [];
+const ies = await iesSendAttachments(env, user, accts, iesIds, total);
+ies.attachments.forEach(function (a) { attachments.push(a); }); ies.skipped.forEach(function (n) { skipped.push(n); }); total = ies.bytes;
+}
 for (const row of rows) {
 const size = Number(row.size_bytes || 0);
 if (total + size > ATTACH_TOTAL_LIMIT) { skipped.push(row.file_name); continue; }
@@ -9353,9 +9632,10 @@ safe(pgSelect(env, 'invoice_comms', 'account_id=' + aid + '&tenant_id=' + tid + 
 safe(pgSelect(env, 'account_notes', 'account_id=' + aid + '&tenant_id=' + tid + '&select=*&order=occurred_at.desc.nullslast&limit=200')),
 safe(pgSelect(env, 'invoice_payments', 'account_id=' + aid + '&tenant_id=' + tid + '&select=*&order=deposited_on.desc.nullslast&limit=200')),
 safe(pgSelect(env, 'documents', 'account_id=' + aid + '&tenant_id=' + tid + '&select=*&order=created_at.desc.nullslast&limit=200')),
-safe(pgSelect(env, 'account_activity', 'account_id=' + aid + '&tenant_id=' + tid + '&select=*&order=sent_at.desc.nullslast&limit=200'))
+safe(pgSelect(env, 'account_activity', 'account_id=' + aid + '&tenant_id=' + tid + '&select=*&order=sent_at.desc.nullslast&limit=200')),
+safe(qboInvoiceAttachments(env, a))
 ]);
-const comms = results[0], notes = results[1], payments = results[2], docs = results[3], activity = results[4];
+const comms = results[0], notes = results[1], payments = results[2], docs = results[3], activity = results[4], iesDocs = results[5];
 let related = [];
 if (a.customer_name) {
 let relQ = 'tenant_id=' + tid + '&customer_name=' + pgEq(a.customer_name) + '&id=neq.' + encodeURIComponent(a.id) + '&select=id,invoice_number,amount,paid_amount,status,invoiced_at,paid_at,office,department,category,claim_number&order=invoiced_at.desc.nullslast&limit=50';
@@ -9428,7 +9708,7 @@ contactInfo: a.contact_info || null, lastFollowUpAt: a.last_follow_up_at || null
 comms: commsJson,
 activity: activity.map(function (x) { return { id: x.id, at: x.sent_at, type: x.type, recipient: x.recipient, subject: x.subject, status: x.status, source: x.source }; }),
 payments: payments.map(function (p) { return { id: p.id, at: p.deposited_on, amount: money(p.amount), method: p.method, payerName: p.payer_name, reference: p.reference, bankName: p.bank_name, memo: p.memo, kind: p.kind || 'payment', itemName: p.item_name || null }; }),
-documents: docs.map(documentToJson),
+documents: iesDocs.concat(docs.map(documentToJson)),
 notes: notes.map(noteToJson),
 related: related.map(function (r) { return { id: r.id, invoiceNumber: r.invoice_number || ('INV-' + (10000 + r.id)), amount: money(r.amount), paidAmount: money(r.paid_amount), status: r.status, invoicedAt: r.invoiced_at, paidAt: r.paid_at, office: r.office, department: r.department, category: r.category, claimNumber: r.claim_number }; }),
 timeline: timeline
@@ -12480,6 +12760,7 @@ async function handleMe(request, env) {
     demandTemplate: demandTemplateOf(user),
     demandMergeFields: DEMAND_MERGE_FIELDS,
     overdueDigestTo: (function () { const c = tenantSettingsOf(user).overdueDigest; return c && c.to ? (Array.isArray(c.to) ? c.to.join(', ') : String(c.to)) : null; })(),
+    creditInEmails: creditInEmails(user),
     officesConfigured: !!user.tenant_offices,
     integrationMode: selfServeIntegrationMode(user),
     integrationProvider: selfServeIntegrationMode(user) ? SELF_SERVE_INTEGRATION_MODES[selfServeIntegrationMode(user)] : null,
@@ -12594,6 +12875,16 @@ if (lockedCtx) return json(lockedApiBody(lockedCtx), 402);
 if (url.pathname === '/email-logo.png' && request.method === 'GET') {
 return new Response(emailLogoBytes(), { headers: { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' } });
 }
+if (url.pathname.indexOf('/sig/') === 0 && request.method === 'GET') {
+const m = /^\/sig\/([0-9a-f]+)\.png$/.exec(url.pathname);
+return m ? handleSignatureImageServe(request, env, m[1]) : new Response('Not found', { status: 404 });
+}
+if (url.pathname === '/api/signature-image' && request.method === 'POST') {
+return handleSignatureImageUpload(request, env);
+}
+if (url.pathname === '/api/signature-image' && request.method === 'DELETE') {
+return handleSignatureImageDelete(request, env);
+}
 if (url.pathname === '/api/login/verify' && request.method === 'POST') {
 return handleLoginVerify(request, env);
 }
@@ -12620,6 +12911,9 @@ return handleCadenceSettingsSave(request, env);
 }
 if (url.pathname === '/api/me' && request.method === 'GET') {
 return handleMe(request, env);
+}
+if (url.pathname === '/api/company/settings' && request.method === 'POST') {
+return handleCompanySettingsSave(request, env);
 }
 if (url.pathname === '/admin/billing' && request.method === 'GET') {
 return handleAdminBillingPage();
