@@ -9630,7 +9630,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
         '<label style="font-size:11.5px;color:var(--slate);">NOIL day<br>' + inp('tc-noil', t.noilDay, 70, '40') + '</label>' : '') +
         '<label style="font-size:11.5px;color:var(--slate);">Max per week<br>' + inp('tc-max', t.maxPerWeek, 60, '2') + '</label>' +
         '<label style="font-size:11.5px;color:var(--slate);">Quiet hours<br>' + inp('tc-qs', t.quietStart, 70, '20:00') + ' \u2013 ' + inp('tc-qe', t.quietEnd, 70, '08:00') + '</label>' +
-        (state.currentUser && state.currentUser.role === 'admin' ? '<label style="font-size:11.5px;color:var(--slate);display:flex;align-items:center;gap:6px;"><input type="checkbox" id="tc-enabled" ' + (t.enabled ? 'checked' : '') + '> Automation on</label>' : '') +
+        ((state.currentUser && state.currentUser.role === 'admin') || t.isSelf ? '<label style="font-size:11.5px;color:var(--slate);display:flex;align-items:center;gap:6px;" title="Runs only on the invoices you cover"><input type="checkbox" id="tc-enabled" ' + (t.enabled ? 'checked' : '') + '> Automation on</label>' : '') +
         '<span style="margin-left:auto;display:flex;gap:6px;"><button class="btn-primary btn-small" onclick="saveTeamCadence(' + hEsc(userId) + ')">Save</button><button class="btn-small" onclick="renderTeamCadences()">Cancel</button></span>' +
       '</div></td>';
   }
