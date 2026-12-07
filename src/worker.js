@@ -1555,6 +1555,7 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   '<div class="acct-card-sub">The cadence below only runs once it is switched on. With review required, every drafted message waits for a person to approve it.</div> ' +
   '<div class="toggle-row"><div><div class="toggle-label">Run the automated cadence</div><div class="toggle-sub">Off by default. When on, follow-ups go out on the schedule below during business hours.</div></div><label class="switch"><input type="checkbox" id="cadenceEnabled"><span class="slider"></span></label></div> ' +
   '<div class="toggle-row"><div><div class="toggle-label">Require review before sending</div><div class="toggle-sub">Hold each drafted message for approval instead of sending it automatically.</div></div><label class="switch"><input type="checkbox" id="requireReview"><span class="slider"></span></label></div> ' +
+  '<div id="freqSwitchNote" style="display:none;font-size:12.5px;color:#1E5245;margin-top:10px;"></div> ' +
   '</div> ' +
   '<div class="acct-card"> ' +
   '<h3>Follow-up cadence (Day 1&ndash;30)</h3> ' +
@@ -1949,6 +1950,14 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   '      freqSet(id,function(el){ el.disabled=!canEdit; }); ' +
   '    }); ' +
   '    freqSet("cadenceEnabled",function(el){ el.disabled=false; }); freqSet("requireReview",function(el){ el.disabled=!isAdminHere; }); ' +
+  '    /* The two switches save the moment they are flipped - no Save button needed. */ ' +
+  '    [["cadenceEnabled","enabled"],["requireReview","requireReview"]].forEach(function(pair){ freqSet(pair[0],function(el){ if(el.dataset.autosave) return; el.dataset.autosave="1"; el.addEventListener("change",function(){ ' +
+  '      var body={}; body[pair[1]]=el.checked; var note=document.getElementById("freqSwitchNote")||document.getElementById("freqSavedNote"); var err=document.getElementById("freqErrNote"); err.style.display="none"; el.disabled=true; ' +
+  '      fetch("/api/cadence-settings",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){ ' +
+  '        el.disabled=false; if(d&&d.ok&&d.settings){ applyFreq(d.settings); el.checked=(pair[1]==="enabled")?!!d.settings.enabled:(d.settings.require_review!==false); note.style.color="#1E5245"; note.textContent=(pair[1]==="enabled")?(el.checked?"\u2713 Saved - automation is on for the invoices you cover.":"\u2713 Saved - automation is off."):"\u2713 Saved"; note.style.display="block"; setTimeout(function(){ note.style.display="none"; },3000); } ' +
+  '        else { el.checked=!el.checked; note.style.color="#B3261E"; note.textContent=(d&&d.error)||"Could not save that switch."; note.style.display="block"; } ' +
+  '      }).catch(function(){ el.disabled=false; el.checked=!el.checked; note.style.color="#B3261E"; note.textContent="Could not save that switch."; note.style.display="block"; }); ' +
+  '    }); }); }); ' +
   '    document.getElementById("freqActions").style.display=canEdit?"flex":"none"; ' +
   '    document.getElementById("freqReadonlyNote").style.display=isAdminHere?"none":"block"; ' +
   '    var saveBtn=document.getElementById("freqSaveBtn"); ' +
