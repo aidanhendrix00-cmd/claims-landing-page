@@ -6380,11 +6380,12 @@ const account = await accountForUser(env, user, accountId);
 if (!account) return json({ ok: false, error: 'Account not found' }, 404);
 // Stored uploads and the invoice's IES attachments, fetched side by side.
 const full = await pgSelectOne(env, 'accounts', 'id=' + pgEq(account.id) + '&select=id,tenant_id,integration_id,external_id');
+let iesError = null;
 const results = await Promise.all([
 pgSelect(env, 'documents', 'account_id=' + pgEq(accountId) + '&tenant_id=' + pgEq(user.tenant_id) + '&select=*&order=created_at.asc'),
-qboInvoiceAttachments(env, full).catch(function () { return []; })
+qboInvoiceAttachments(env, full).catch(function (e) { iesError = String(e && e.message || e).slice(0, 200); return []; })
 ]);
-return json({ ok: true, documents: (results[1] || []).concat((results[0] || []).map(documentToJson)) });
+return json({ ok: true, documents: (results[1] || []).concat((results[0] || []).map(documentToJson)), iesError: iesError });
 }
 
 // Bookkeeping that nobody waits for (outbox, activity, the change probe)
