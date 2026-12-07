@@ -6615,6 +6615,7 @@ const LIMITS = { po_number: 80, unit_number: 80, work_description: 2000, stateme
 if (column === 'notified_at') { const d = new Date(value); patch[column] = isNaN(d.getTime()) ? null : d.toISOString(); return; }
 patch[column] = String(value).trim().slice(0, LIMITS[column] || 500) || null;
 });
+if (user.role === 'employee' && ['demand_letter_sent_at', 'noil_sent_at'].some(function (c) { return Object.prototype.hasOwnProperty.call(patch, c); })) return json({ ok: false, error: 'Demand letter and NOIL records are kept by a manager or admin.' }, 403);
 if (!Object.keys(patch).length) return json({ ok: false, error: 'Nothing to update' }, 400);
 // A response typed by hand is about this invoice, not the account statement.
 if (Object.prototype.hasOwnProperty.call(patch, 'response_summary')) patch.response_kind = patch.response_summary ? 'invoice' : null;
@@ -7905,6 +7906,9 @@ const text = String(body.body || '').trim();
 if (!text) return json({ ok: false, error: 'The message is empty.' }, 400);
 const subject = String(body.subject || ('Outstanding invoice - ' + (full.customer_name || ''))).slice(0, 200);
 const draftType = String(body.draftType || 'followup').slice(0, 40);
+// Demand letters and NOILs are a manager's call: employees draft follow-ups
+// and escalate instead.
+if ((draftType === 'demand' || draftType === 'noil') && user.role === 'employee') return json({ ok: false, error: (draftType === 'noil' ? 'NOILs' : 'Demand letters') + ' are sent by a manager or admin. Escalate the invoice instead.' }, 403);
 
 // The sender's own messaging identity: their display name on the From line and
 // their signature under the message, on every email sent from their account.
