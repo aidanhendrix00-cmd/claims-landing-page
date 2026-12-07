@@ -1097,6 +1097,7 @@
       <div class="section-head">
         <h2>Ledger</h2>
         <div class="toolbar">
+          <button type="button" class="btn-small" data-feat="claimsOps" data-manager-only="1" style="display:none;" onclick="openPortalImport()" title="Mark many invoices as uploaded to the vendor portal at once - paste the invoice numbers from IES">Import portal marks</button>
           <div class="week-filter" id="payment-week-filter" title="Show invoices whose projected payment date falls in the checked week(s)">
             <span class="wf-label">Expected payment</span>
             <label class="wf-box"><input type="checkbox" value="this_week" onchange="togglePaymentWeek(this.value, this.checked)"><span>This Week</span></label>
@@ -1741,6 +1742,19 @@
     </div>
     <div class="form-row"><label>Note <span style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--slate);">(optional &mdash; included in the email)</span></label><textarea id="esc-note" rows="3" maxlength="1000" placeholder="e.g. Adjuster stopped responding after the supplement - can you call their supervisor?"></textarea></div>
     <div class="form-actions"><button class="btn-primary" id="esc-confirm" onclick="confirmEscalate()">Escalate</button> <span class="sub" id="esc-msg"></span></div>
+  </div>
+</div>
+<div class="overlay" id="overlay-portal-import">
+  <div class="drawer" style="max-width:560px;">
+    <div class="drawer-head"><h3>Import vendor-portal marks</h3><button class="close" onclick="closePortalImport()">Close ×</button></div>
+    <div class="drawer-sub">The "uploaded" marks made in IES do not come through the IES connection, so bring them across here: paste the invoice numbers (from an IES report or export, one per line or separated by commas - a whole column pasted from a spreadsheet works) and every matching open invoice gets its <b>Portal</b> mark. Invoices you mark here from now on are tracked in clAIms.</div>
+    <div class="form-row"><label>Invoice numbers</label><textarea id="portal-import-text" rows="9" placeholder="5004011&#10;142553&#10;INV34733&#10;…"></textarea></div>
+    <div class="form-grid-2">
+      <div class="form-row"><label>IES file <span style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--slate);">(optional - only needed when the same number exists in two files)</span></label><select id="portal-import-file" class="search"><option value="">Any file</option></select></div>
+      <div class="form-row"><label>Or pick a file</label><input type="file" id="portal-import-upload" accept=".csv,.txt,.tsv" onchange="portalImportReadFile(this)" style="font-size:13px;max-width:100%;"></div>
+    </div>
+    <div class="form-actions"><button class="btn-primary" id="portal-import-btn" onclick="submitPortalImport()">Mark as uploaded</button> <span class="sub" id="portal-import-msg"></span></div>
+    <div id="portal-import-result" style="margin-top:10px;font-size:12.5px;line-height:1.5;"></div>
   </div>
 </div>
 <div class="overlay" id="overlay-reply">
@@ -7119,6 +7133,58 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     const ok = await bulkAccountSettings(targets, { statementEmail: v || null });
     if (ok) showToast(v ? 'Statements for this account (' + targets.length + ' invoice' + (targets.length === 1 ? '' : 's') + ') will go to ' + v + '.' : 'Statement email cleared; statements go to the invoice contact.');
   }
+  // Bulk version of the mark below: paste the invoice numbers marked in IES.
+  function openPortalImport(){
+    if(!canEscalate()){ showToast('Managers and admins import portal marks.'); return; }
+    const sel = document.getElementById('portal-import-file');
+    sel.innerHTML = '<option value="">Any file</option>' + Object.keys(FILE_LABELS).map(function(k){ return '<option value="' + hEsc(k) + '">' + hEsc(FILE_LABELS[k]) + '</option>'; }).join('');
+    document.getElementById('portal-import-text').value = '';
+    document.getElementById('portal-import-msg').textContent = '';
+    document.getElementById('portal-import-result').innerHTML = '';
+    const up = document.getElementById('portal-import-upload'); if(up) up.value = '';
+    document.getElementById('overlay-portal-import').classList.add('open');
+  }
+  function closePortalImport(){ document.getElementById('overlay-portal-import').classList.remove('open'); }
+  function portalImportReadFile(input){
+    const f = input.files && input.files[0]; if(!f) return;
+    const r = new FileReader();
+    r.onload = function(){ const ta = document.getElementById('portal-import-text'); ta.value = (ta.value ? ta.value + '\n' : '') + String(r.result || ''); };
+    r.readAsText(f);
+  }
+  function portalImportNumbers(){
+    const raw = String(document.getElementById('portal-import-text').value || '');
+    // Any token that looks like an invoice number: digits, or letters+digits
+    // (INV34733, C11373, E2122). Words, dates and dollar amounts fall out.
+    const seen = {}; const out = [];
+    raw.split(/[\s,;\t"]+/).forEach(function(t){
+      t = t.trim().replace(/^#/, '');
+      if(!t || /[\/$%]/.test(t) || !/\d/.test(t) || /^\d{1,2}-\d{1,2}-\d{2,4}$/.test(t) || !/^[A-Za-z]{0,4}-?\d[\dA-Za-z-]{0,20}$/.test(t)) return;
+      const k = t.toUpperCase(); if(seen[k]) return; seen[k] = 1; out.push(t);
+    });
+    return out;
+  }
+  async function submitPortalImport(){
+    const btn = document.getElementById('portal-import-btn'); const msg = document.getElementById('portal-import-msg'); const res = document.getElementById('portal-import-result');
+    const numbers = portalImportNumbers();
+    if(!numbers.length){ msg.textContent = 'No invoice numbers found in what you pasted.'; return; }
+    btn.disabled = true; msg.textContent = 'Matching ' + numbers.length + ' number' + (numbers.length === 1 ? '' : 's') + '…';
+    try{
+      const r = await fetch('/api/accounts/portal-marks', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ invoiceNumbers: numbers, file: document.getElementById('portal-import-file').value || undefined }) });
+      const d = await r.json().catch(function(){ return null; });
+      btn.disabled = false;
+      if(!r.ok || !d || !d.ok){ msg.textContent = (d && d.error) || 'Could not import the marks.'; return; }
+      msg.textContent = '';
+      const now = new Date().toISOString(); const who = 'Imported from IES by ' + ((state.currentUser && (state.currentUser.fullName || state.currentUser.email)) || 'you');
+      // Reflect the marks locally so the sheet updates without a reload.
+      const keys = {}; numbers.forEach(function(n){ keys[String(n).toUpperCase().replace(/^(?:INV(?:OICE)?)[\s#:-]*/, '').replace(/^#/, '')] = 1; });
+      const fileSel = document.getElementById('portal-import-file').value;
+      state.invoices.forEach(function(inv){ const k = String(inv.invoiceNumber || '').toUpperCase().replace(/^(?:INV(?:OICE)?)[\s#:-]*/, ''); if(keys[k] && inv.status !== 'paid' && (!fileSel || inv.officeLocation === fileSel)){ inv.portalUploadedAt = now; inv.portalUploadedBy = who; inv.portalUploaded = true; } });
+      saveState(); renderAll();
+      res.innerHTML = '<div style="color:#1E5245;"><b>\u2713 ' + d.updated + ' invoice' + (d.updated === 1 ? '' : 's') + ' marked as uploaded to the vendor portal</b>' + (d.alreadyMarked ? ' (' + d.alreadyMarked + ' already marked)' : '') + '.</div>' +
+        (d.unmatched && d.unmatched.length ? '<div style="margin-top:6px;color:var(--slate);">' + d.unmatched.length + ' not found among your open invoices: <span style="font-family:var(--font-mono);">' + hEsc(d.unmatched.slice(0, 30).join(', ')) + (d.unmatched.length > 30 ? ', \u2026' : '') + '</span></div>' : '') +
+        (d.ambiguous && d.ambiguous.length ? '<div style="margin-top:6px;color:var(--slate);">' + d.ambiguous.length + ' number' + (d.ambiguous.length === 1 ? '' : 's') + ' exist in more than one IES file and were marked in each - pick a file above to limit that: ' + hEsc(d.ambiguous.slice(0, 10).map(function(a){ return a.number + ' (' + a.files.map(fileLabel).join(', ') + ')'; }).join('; ')) + '</div>' : '');
+    }catch(e){ btn.disabled = false; msg.textContent = 'Could not import the marks.'; }
+  }
   // Manual "uploaded to the vendor portal" mark (Vendor Cafe, Nexus, etc.).
   // Portals have no feed clAIms can read, so this is the team's own record.
   async function setPortalUploaded(id, on){
@@ -10391,7 +10457,7 @@ Hard rules - these override everything above:
     'overlay-response': closeResponseSeen, 'overlay-payment': closePaymentForm,
     'overlay-preview': closePreview, 'overlay-integration': closeAddIntegration,
     'overlay-invite': function(){ if(typeof closeInviteTeamMember === 'function') closeInviteTeamMember(); },
-    'overlay-escalate': closeEscalateBox,
+    'overlay-escalate': closeEscalateBox, 'overlay-portal-import': closePortalImport,
     'overlay-account': closeAccountPanel, 'overlay-statement': closeStatementDraft,
     'overlay-stmt-view': closeStatementViewer,
     'overlay-access': function(){ if(typeof closeEditAccess === 'function') closeEditAccess(); }
