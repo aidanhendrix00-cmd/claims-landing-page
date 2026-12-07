@@ -8932,6 +8932,22 @@ attachments.push({ filename: doc.name, contentType: doc.contentType || 'applicat
 }
 return { attachments: attachments, skipped: skipped, bytes: total };
 }
+// GET /api/accounts/ies-raw?id=<account id> (admins): the invoice exactly as
+// IES / QuickBooks returns it, for support - which custom fields, memos and
+// flags the company file actually carries.
+async function handleInvoiceIesRaw(request, env) {
+const user = await getSessionUser(request, env);
+if (!user) return json({ ok: false }, 401);
+if (user.role !== 'admin') return json({ ok: false, error: 'Admins only' }, 403);
+const id = new URL(request.url).searchParams.get('id');
+const account = await accountForUser(env, user, id);
+if (!account) return json({ ok: false, error: 'Account not found' }, 404);
+const full = await pgSelectOne(env, 'accounts', 'id=' + pgEq(account.id) + '&select=id,tenant_id,integration_id,external_id');
+const link = await qboInvoiceLink(env, full);
+if (!link) return json({ ok: false, error: 'Not an IES invoice' }, 404);
+const data = await qboGet(env, link.conn, 'invoice/' + encodeURIComponent(link.qboId));
+return json({ ok: true, invoice: data.Invoice || data });
+}
 // GET /api/accounts/invoice-pdf?id=<account id>: streams the IES PDF to the
 // browser (inline, so it opens in a tab). Scoped like every other account read.
 async function handleInvoicePdf(request, env) {
@@ -13037,6 +13053,9 @@ if (url.pathname === '/api/mailbox/admin-consent' && request.method === 'GET') {
 if (url.pathname === '/api/mailbox/disconnect' && request.method === 'POST') { return handleMailboxDisconnect(request, env); }
 if (url.pathname === '/api/accounts/sensitive' && request.method === 'POST') { return handleSensitiveFlag(request, env); }
 if (url.pathname === '/api/settings/demand-template' && request.method === 'POST') { return handleDemandTemplateSave(request, env); }
+if (url.pathname === '/api/accounts/ies-raw' && request.method === 'GET') {
+return handleInvoiceIesRaw(request, env);
+}
 if (url.pathname === '/api/documents' && request.method === 'GET') {
 return handleDocumentList(request, env);
 }
