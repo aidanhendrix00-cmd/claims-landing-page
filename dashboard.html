@@ -1335,23 +1335,36 @@
       <div class="topbar"><div><h1>Automations</h1><p>Autonomous CRM-triggered sends and account updates</p></div></div>
       <div class="kpis" id="automations-kpis"></div>
 
-      <div class="rule-card">
+      <div class="rule-card" id="own-cadence-card">
         <div>
-          <div class="rname">Autonomous Cadence Follow-Ups</div>
-          <div class="rdesc">Follow-ups, the Day-30 Demand Letter, and the Day-40 NOIL are drafted and sent automatically as each invoice crosses a cadence checkpoint &#8212; no manual "send" click required.</div>
-          <div class="rtrigger">CADENCE: 1 · 3 · 5 · 7 · 10 · 15 · 25 · 30 (Demand) · 40 (NOIL)</div>
+          <div class="rname" id="own-cadence-name">Autonomous Cadence Follow-Ups</div>
+          <div class="rdesc" id="own-cadence-desc">Follow-ups, the Day-30 Demand Letter, and the Day-40 NOIL are drafted and sent automatically as each invoice crosses a cadence checkpoint &#8212; no manual "send" click required.</div>
+          <div class="rtrigger" id="own-cadence-trigger">CADENCE: 1 · 3 · 5 · 7 · 10 · 15 · 25 · 30 (Demand) · 40 (NOIL)</div>
+          <div id="own-cadence-note" style="display:none;font-size:12px;margin-top:8px;"></div>
           <button class="btn-small" style="margin-top:10px;" data-demo-only="1" onclick="runCadenceNow()">Run Cadence Check Now</button>
+          <a class="btn-small" style="margin-top:10px;display:none;text-decoration:none;" data-real-only="1" href="/account#frequency">Edit my days, limits &amp; quiet hours</a>
         </div>
         <label class="switch"><input type="checkbox" id="auto-cadence" checked="" onchange="toggleAutomation('autoCadence', this.checked)"><span class="slider"></span></label>
       </div>
 
-      <div class="rule-card">
+      <div class="rule-card" data-admin-only="1">
         <div>
           <div class="rname">Require Review Before Sending</div>
           <div class="rdesc">When enabled, cadence checkpoints are logged as "ready to send" but held for manual approval instead of sending automatically. Off by default, per your workflow.</div>
           <div class="rtrigger">APPLIES TO: Cadence follow-ups, demand letters, NOILs</div>
+          <div id="review-note" style="display:none;font-size:12px;margin-top:8px;"></div>
         </div>
         <label class="switch"><input type="checkbox" id="auto-review" onchange="toggleAutomation('requireReview', this.checked)"><span class="slider"></span></label>
+      </div>
+
+      <div class="rule-card" data-real-only="1" data-admin-only="1" style="display:none;">
+        <div>
+          <div class="rname">Mention Unapplied Credit in Emails</div>
+          <div class="rdesc">When a customer has unapplied payments or credit memos in IES, add a sentence about it to statements and follow-ups. <b>Off by default</b> &#8212; payers tended to reply with questions about the credit rather than pay. Senders can still tick "Mention the unapplied credit" on any individual draft.</div>
+          <div class="rtrigger">APPLIES TO: Automated statements, and the default for every draft</div>
+          <div id="credit-note" style="display:none;font-size:12px;margin-top:8px;"></div>
+        </div>
+        <label class="switch"><input type="checkbox" id="auto-credit" onchange="toggleAutomation('creditInEmails', this.checked)"><span class="slider"></span></label>
       </div>
 
       <div class="rule-card" id="team-cadence-card" data-feat="claimsOps" style="display:none;">
@@ -1362,7 +1375,7 @@
         </div>
       </div>
 
-      <div class="rule-card">
+      <div class="rule-card" data-feat-hide="claimsOps">
         <div>
           <div class="rname">Payment Request Auto-Send</div>
           <div class="rdesc">Once your CRM reports a job as <b>In A/R</b> and supporting documentation is complete, automatically emails the homeowner the estimate, photos, invoice, and a payment link &#8212; on the first day both conditions are true.</div>
@@ -1551,6 +1564,7 @@
     <div class="drawer-section">
       <h4>Documents</h4>
       <div id="draft-doc-checks"></div>
+      <div id="draft-credit-row" class="doc-check" style="display:none;margin-top:6px;"><input type="checkbox" id="draft-credit-chk" onchange="creditChoiceChanged('invoice')"><label for="draft-credit-chk" id="draft-credit-label"></label></div>
       <input type="file" id="draft-upload-file" multiple style="display:none;" onchange="draftUploadDocuments()">
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:6px;">
         <button type="button" class="btn-small" id="draft-upload-btn" onclick="document.getElementById('draft-upload-file').value='';document.getElementById('draft-upload-file').click();">&#8679; Upload documents</button>
@@ -1659,6 +1673,7 @@
     <div class="drawer-section">
       <h4>Documents</h4>
       <div id="stmt-doc-checks"></div>
+      <div id="stmt-credit-row" class="doc-check" style="display:none;margin-top:6px;"><input type="checkbox" id="stmt-credit-chk" onchange="creditChoiceChanged('statement')"><label for="stmt-credit-chk" id="stmt-credit-label"></label></div>
       <input type="file" id="stmt-upload-file" multiple style="display:none;" onchange="stmtUploadDocuments()">
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:6px;">
         <button type="button" class="btn-small" id="stmt-upload-btn" onclick="document.getElementById('stmt-upload-file').value='';document.getElementById('stmt-upload-file').click();">&#8679; Upload documents</button>
@@ -3001,7 +3016,7 @@ qbInit();
     applyFileList(data);
     try { rebuildOfficeUI(); } catch (e) {}
     showSenderBanner(false);
-    state.currentUser = { email: data.email, role: data.role, office: data.office || null, fullName: data.fullName || null, companyName: data.companyName || null, demandTemplate: data.demandTemplate || null };
+    state.currentUser = { email: data.email, role: data.role, office: data.office || null, fullName: data.fullName || null, companyName: data.companyName || null, demandTemplate: data.demandTemplate || null, creditInEmails: data.creditInEmails === true };
     // Demo-only controls: the time simulator and the local cadence trigger.
     document.querySelectorAll('.sim-clock, [data-demo-only]').forEach(function(el){ el.style.display = 'none'; });
     document.querySelectorAll('[data-real-only]').forEach(function(el){ el.style.display = ''; });
@@ -4199,8 +4214,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
       const setValue = (id, val) => { const el = document.getElementById(id); if(el) el.value = val; };
       setChecked('auto-wa', state.automationSettings.wa);
       setChecked('auto-pay', state.automationSettings.pay);
-      setChecked('auto-cadence', state.automationSettings.autoCadence);
-      setChecked('auto-review', state.automationSettings.requireReview);
+      if(!(window.__CLMS_REAL && state.currentUser)){ setChecked('auto-cadence', state.automationSettings.autoCadence); setChecked('auto-review', state.automationSettings.requireReview); }
       syncScopeSelect('dept-filter', scopeDepts(), DEPARTMENT_LABELS);
       syncScopeSelect('office-filter', scopeOffices(), OFFICE_LABELS);
       if(citySubfilter()){ const ob = document.getElementById('officeFilterBox'); if(ob) ob.style.display = 'none'; }
@@ -6997,7 +7011,32 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     (state.unapplied || []).forEach(function(u){ if (claimsOps() && inv && inv.officeLocation && u.office && u.office !== inv.officeLocation) return; const k1 = acctKey(u.customerName), k2 = acctKey(u.parentName); if ((k1 && keys[k1]) || (k2 && keys[k2])) { const v = Number(u.amount || 0); if (v > 0) t += v; } });
     return Math.round(t * 100) / 100;
   }
-  function creditPromptLine(inv, openTotal){
+  // The unapplied-credit sentence is left out of drafts unless the sender
+  // ticks "Mention unapplied credit" on the draft (its default follows the
+  // company setting on Automations, off unless an admin switched it on):
+  // payers kept asking about it.
+  function creditDefaultOn(){ return !!(state.currentUser && state.currentUser.creditInEmails); }
+  function creditMentionWanted(scope){
+    const el = document.getElementById(scope === 'statement' ? 'stmt-credit-chk' : 'draft-credit-chk');
+    const row = document.getElementById(scope === 'statement' ? 'stmt-credit-row' : 'draft-credit-row');
+    if (el && row && row.style.display !== 'none') return !!el.checked;
+    return creditDefaultOn();
+  }
+  // Shows the box only when the customer actually has credit on this file.
+  function renderCreditChoice(scope, inv){
+    const row = document.getElementById(scope === 'statement' ? 'stmt-credit-row' : 'draft-credit-row');
+    const el = document.getElementById(scope === 'statement' ? 'stmt-credit-chk' : 'draft-credit-chk');
+    const lbl = document.getElementById(scope === 'statement' ? 'stmt-credit-label' : 'draft-credit-label');
+    if (!row || !el || !lbl) return;
+    const c = inv ? customerCreditTotal(inv) : 0;
+    if (!(c > 0.005)) { row.style.display = 'none'; return; }
+    el.checked = creditDefaultOn();
+    lbl.innerHTML = 'Mention the unapplied credit on this customer\'s account <span style="color:var(--slate-soft);">(' + hMoney(c) + ' on file in our books; off by default)</span>';
+    row.style.display = '';
+  }
+  function creditChoiceChanged(scope){ showToast(creditMentionWanted(scope) ? 'The credit will be mentioned when you regenerate the draft.' : 'The credit stays out of the draft.'); }
+  function creditPromptLine(inv, openTotal, scope){
+    if (!creditMentionWanted(scope)) return '';
     const c = customerCreditTotal(inv);
     if (!(c > 0.005)) return '';
     const money = function(n){ return '$' + Number(n || 0).toLocaleString(undefined,{minimumFractionDigits:2, maximumFractionDigits:2}); };
@@ -7676,7 +7715,7 @@ Account details:
 - Total balance due across them: ${money(sm.total)}
 - Average age of the open invoices: ${sm.avgAge} days (oldest ${sm.oldest} days)
 - Contact: ${g.contact || 'none on file'}
-- ${bizHidden() ? 'IES files' : 'Businesses'} that issued the invoices: ${Object.keys(g.biz).filter(Boolean).sort().join(', ') || 'not listed'}${creditPromptLine(sm.rows[0] || invoices[0] || {}, sm.total)}
+- ${bizHidden() ? 'IES files' : 'Businesses'} that issued the invoices: ${Object.keys(g.biz).filter(Boolean).sort().join(', ') || 'not listed'}${creditPromptLine(sm.rows[0] || invoices[0] || {}, sm.total, 'statement')}
 
 Invoices (one per line):
 ${list}
@@ -7728,8 +7767,13 @@ Hard rules - these override everything above:
     document.getElementById('stmt-err').style.display = 'none';
     document.getElementById('stmt-attach-note').textContent = saved ? 'Attaching the saved statement: ' + saved.fileName : 'A fresh Account Statement PDF for these ' + invoices.length + ' invoice' + (invoices.length === 1 ? '' : 's') + ' will be built and attached when you send.';
     renderStmtDocs(true);
+    renderCreditChoice('statement', invoices[0]);
+    // Each invoice's stored uploads and IES attachments, so the statement can
+    // carry any of them (the first twenty invoices; the rest are reachable
+    // from their own drawers).
+    if(state.currentUser) invoices.slice(0, 20).forEach(function(inv){ if(!inv.__docsLoadedAt || Date.now() - inv.__docsLoadedAt > 60000) loadRemoteDocuments(inv); });
     const sigWrap = document.getElementById('stmt-sig-preview'); const sigBody = document.getElementById('stmt-sig-text');
-    if(state.currentUser && signatureCache){ sigBody.textContent = signatureCache; sigWrap.style.display = ''; } else { sigWrap.style.display = 'none'; if(state.currentUser) renderSignaturePreview().then(function(){ if(signatureCache){ sigBody.textContent = signatureCache; sigWrap.style.display = ''; } }); }
+    if(state.currentUser && signatureCache){ paintSignature(sigBody); sigWrap.style.display = ''; } else { sigWrap.style.display = 'none'; if(state.currentUser) renderSignaturePreview().then(function(){ if(signatureCache){ paintSignature(sigBody); sigWrap.style.display = ''; } }); }
     document.getElementById('overlay-statement').classList.add('open');
     generateStatementDraft(false);
   }
@@ -7802,8 +7846,8 @@ Hard rules - these override everything above:
     docs.forEach(function(x){
       const d = x.doc; const key = String(d.id); const invLbl = x.inv.invoiceNumber || ('#' + x.inv.id);
       rows.push('<div class="doc-check"><input type="checkbox" id="stmt-chk-' + hEsc(key) + '" value="' + hEsc(key) + '" ' + (checked[key] === false ? '' : 'checked') + '>' +
-        '<label for="stmt-chk-' + hEsc(key) + '">' + hEsc(d.label || d.name) + (d.label && d.label !== d.name ? ' <span style="color:var(--slate-soft);">(' + hEsc(d.name) + ')</span>' : '') + ' <span style="color:var(--slate-soft);">&middot; ' + hEsc(invLbl) + '</span></label>' +
-        '<span style="margin-left:auto;display:inline-flex;gap:4px;"><button type="button" class="btn-small" onclick="previewDocument(' + JSON.stringify(String(d.id)) + ', ' + JSON.stringify(x.inv.id) + ')">Preview</button><button type="button" class="btn-small" onclick="downloadDoc(' + JSON.stringify(String(d.id)) + ', ' + JSON.stringify(x.inv.id) + ')">' + (d.remote ? 'Open' : 'Download') + '</button></span></div>');
+        '<label for="stmt-chk-' + hEsc(key) + '">' + hEsc(d.label || d.name) + (d.label && d.label !== d.name ? ' <span style="color:var(--slate-soft);">(' + hEsc(d.name) + ')</span>' : '') + ' <span style="color:var(--slate-soft);">&middot; ' + hEsc(invLbl) + (d.source === 'ies' ? ' &middot; attached in IES' : '') + '</span></label>' +
+        '<span style="margin-left:auto;display:inline-flex;gap:4px;">' + (d.source === 'ies' ? '' : '<button type="button" class="btn-small" onclick="previewDocument(' + JSON.stringify(String(d.id)) + ', ' + JSON.stringify(x.inv.id) + ')">Preview</button>') + '<button type="button" class="btn-small" onclick="downloadDoc(' + JSON.stringify(String(d.id)) + ', ' + JSON.stringify(x.inv.id) + ')">' + (d.remote ? 'Open' : 'Download') + '</button></span></div>');
     });
     if(!docs.length) rows.push('<div class="hint" style="margin:4px 0;">No other documents on these invoices yet. Upload one to send it with this statement.</div>');
     box.innerHTML = rows.join('');
@@ -7816,7 +7860,7 @@ Hard rules - these override everything above:
   function stmtAttachIesTicked(){ const c = document.getElementById('stmt-chk-ies'); return c ? !!c.checked : true; }
   function stmtSelectedDocIds(){
     const box = document.getElementById('stmt-doc-checks'); if(!box) return [];
-    return Array.from(box.querySelectorAll('input[type=checkbox]:checked')).map(function(c){ return c.value; }).filter(function(v){ return /^[0-9]+$/.test(v); });
+    return Array.from(box.querySelectorAll('input[type=checkbox]:checked')).map(function(c){ return c.value; }).filter(function(v){ return /^([0-9]+|ies-[0-9]+-[0-9]+)$/.test(v); });
   }
   function stmtUploadDocuments(){
     const ctx = stmtDraftCtx; if(!ctx) return;
@@ -8818,8 +8862,8 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
     const iesRow = hasIesPdf(inv) ? '<tr><td>Invoice PDF (IES)</td><td>' + hEsc(inv.invoiceNumber || ('#' + inv.id)) + ' <span style="color:var(--slate-soft);">· live from the IES file</span></td><td style="white-space:nowrap;">—</td><td><span class="hist-link" onclick="openIesPdf(' + inv.id + ')">Open</span></td></tr>' : '';
     document.getElementById('hist-docs').innerHTML = (docs.length || iesRow)
       ? ('<table class="hist-table"><thead><tr><th>Type</th><th>File</th><th>Added</th><th></th></tr></thead><tbody>' + iesRow + docs.map(function(d){
-          const remote = d.remote === undefined ? !!d.createdAt : !!d.remote;
-          return '<tr><td>' + hEsc(({ WorkAuth: 'Work Authorization', COS: 'Certificate of Satisfaction', MoistureLog: 'Moisture Log', COI: 'COI', W9: 'W-9' })[d.kind] || d.kind || 'Document') + '</td><td>' + (d.label ? (hEsc(d.label) + ' · ') : '') + hEsc(d.name || '') + '</td><td style="white-space:nowrap;">' + hEsc(d.createdAt ? hDate(d.createdAt) : '—') + '</td><td>' + (remote ? ('<span class="hist-link" onclick="openHistoryDoc(\'' + hEsc(String(d.id)) + '\')">Open</span>') : '') + '</td></tr>';
+          const remote = d.remote === undefined ? !!(d.createdAt || d.source === 'ies') : !!d.remote;
+          return '<tr><td>' + hEsc(({ WorkAuth: 'Work Authorization', COS: 'Certificate of Satisfaction', MoistureLog: 'Moisture Log', COI: 'COI', W9: 'W-9' })[d.kind] || d.kind || 'Document') + '</td><td>' + (d.label ? (hEsc(d.label) + ' · ') : '') + hEsc(d.name || '') + (d.source === 'ies' ? ' <span style="color:var(--slate-soft);">· attached in IES</span>' : '') + '</td><td style="white-space:nowrap;">' + hEsc(d.createdAt ? hDate(d.createdAt) : '—') + '</td><td>' + (remote ? ('<span class="hist-link" onclick="openHistoryDoc(\'' + hEsc(String(d.id)) + '\', ' + Number(inv.id) + ')">Open</span>') : '') + '</td></tr>';
         }).join('') + '</tbody></table>')
       : '<div class="hist-empty">No documents attached.</div>';
 
@@ -8839,8 +8883,8 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
       : '<div class="hist-empty">This is the only invoice on file for ' + hEsc(a.customerName || 'this customer') + '.</div>';
   }
 
-  function openHistoryDoc(docId){
-    fetch('/api/documents/download?id=' + encodeURIComponent(docId), { credentials: 'same-origin' })
+  function openHistoryDoc(docId, accountId){
+    fetch('/api/documents/download?id=' + encodeURIComponent(docId) + (accountId != null ? '&accountId=' + encodeURIComponent(accountId) : ''), { credentials: 'same-origin' })
       .then(function(r){ return r.json(); })
       .then(function(res){ if(res && res.ok && res.url){ window.open(res.url, '_blank', 'noopener'); } else { showToast((res && res.error) || 'Could not open that document.'); } })
       .catch(function(){ showToast('Could not open that document.'); });
@@ -9274,11 +9318,11 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
       </div>` : '';
     document.getElementById('detail-docs').innerHTML = iesRow + inv.documents.map(d => `
       <div class="doc-row">
-        <div class="doc-left"><div class="doc-icon ${d.auto?'auto':''}">${String(d.kind||'DOC').slice(0,3).toUpperCase()}</div> ${d.label ? d.label + ' &middot; ' : ''}${d.name}</div>
+        <div class="doc-left"><div class="doc-icon ${d.auto?'auto':''}">${d.source === 'ies' ? 'IES' : String(d.kind||'DOC').slice(0,3).toUpperCase()}</div> ${d.label ? hEsc(d.label) + ' &middot; ' : ''}${hEsc(d.name)}${d.source === 'ies' ? ' <span style="color:var(--slate-soft);font-size:11.5px;">&middot; attached in IES</span>' : ''}</div>
         <div class="doc-row-actions">
-          <button class="btn-small" onclick="previewDocument('${d.id}')">Preview</button>
+          ${d.source === 'ies' ? '' : `<button class="btn-small" onclick="previewDocument('${d.id}')">Preview</button>`}
           <button class="btn-small" onclick="downloadDoc('${d.id}')">${d.remote ? 'Open' : 'Download'}</button>
-          ${d.remote ? `<button class=\"btn-small\" onclick=\"deleteDoc('${d.id}')\">Remove</button>` : ''}
+          ${d.remote && d.source !== 'ies' ? `<button class=\"btn-small\" onclick=\"deleteDoc('${d.id}')\">Remove</button>` : ''}
         </div>
       </div>
     `).join('');
@@ -9300,7 +9344,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
       showToast(doc.name + ' is sample data in this demo, not a stored file.');
       return;
     }
-    fetch('/api/documents/download?id=' + encodeURIComponent(doc.id), { credentials: 'same-origin' })
+    fetch('/api/documents/download?id=' + encodeURIComponent(doc.id) + (doc.source === 'ies' ? '&accountId=' + encodeURIComponent(inv.id) : ''), { credentials: 'same-origin' })
       .then(function(r){ return r.json(); })
       .then(function(res){
         if(res && res.ok && res.url){ window.open(res.url, '_blank', 'noopener'); }
@@ -9508,8 +9552,10 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
         // demo keeps its sample entries alongside anything uploaded in-tab.
         const seeded = state.currentUser ? [] : (inv.documents || []).filter(function(x){ return !x.remote; });
         inv.documents = seeded.concat(res.documents.map(function(x){ return Object.assign({ remote: true }, x); }));
+        inv.__docsLoadedAt = Date.now();
         if(currentDetailId === inv.id) renderDetailDocs(inv);
         if(currentInvoice && currentInvoice.id === inv.id && typeof renderDraftDocs === 'function') renderDraftDocs();
+        if(stmtDraftCtx && stmtDraftCtx.invoices.some(function(i){ return i.id === inv.id; }) && document.getElementById('overlay-statement').classList.contains('open')) renderStmtDocs(false);
       })
       .catch(function(){});
   }
@@ -9581,9 +9627,57 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
   }
 
   function toggleAutomation(key, val){
+    if (window.__CLMS_REAL && state.currentUser) { saveOwnAutomation(key, val); return; }
     state.automationSettings[key] = val;
     saveState();
     showToast(`${key} automation ${val ? 'enabled' : 'disabled'}`);
+  }
+  // Signed-in companies: the switches on this page are the real ones. The
+  // cadence switch is the user's own (it runs only on the invoices they
+  // cover), review and the credit mention are company-wide and admin-only.
+  // Each saves the moment it is flipped and says so under the card.
+  function sayUnder(id, msg, bad){ const el = document.getElementById(id); if(!el) return; el.style.color = bad ? '#B23A2E' : '#1E5245'; el.textContent = msg; el.style.display = ''; setTimeout(function(){ el.style.display = 'none'; }, 3500); }
+  async function saveOwnAutomation(key, val){
+    const map = { autoCadence: ['auto-cadence', 'own-cadence-note'], requireReview: ['auto-review', 'review-note'], creditInEmails: ['auto-credit', 'credit-note'] };
+    const ids = map[key]; if(!ids) return;
+    const el = document.getElementById(ids[0]);
+    try{
+      let res, d;
+      if (key === 'creditInEmails') {
+        res = await fetch('/api/company/settings', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ creditInEmails: !!val }) });
+        d = await res.json().catch(function(){ return null; });
+        if(!res.ok || !d || !d.ok) throw new Error((d && d.error) || 'Could not save.');
+        if(state.currentUser) state.currentUser.creditInEmails = !!d.creditInEmails;
+        sayUnder(ids[1], d.creditInEmails ? '\u2713 Saved - emails mention unapplied credit when there is some.' : '\u2713 Saved - the credit note stays out of emails unless ticked on a draft.');
+        return;
+      }
+      const body = key === 'autoCadence' ? { enabled: !!val } : { requireReview: !!val };
+      res = await fetch('/api/cadence-settings', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      d = await res.json().catch(function(){ return null; });
+      if(!res.ok || !d || !d.ok) throw new Error((d && d.error) || 'Could not save.');
+      if (key === 'autoCadence') { if(el) el.checked = !!(d.settings && d.settings.enabled); sayUnder(ids[1], el && el.checked ? '\u2713 Saved - automation is on for the invoices you cover.' : '\u2713 Saved - automation is off.'); }
+      else { if(el) el.checked = !(d.settings && d.settings.require_review === false); sayUnder(ids[1], el && el.checked ? '\u2713 Saved - drafts wait for approval before they go out.' : '\u2713 Saved - checkpoints send automatically.'); }
+      renderTeamCadences();
+    }catch(e){ if(el) el.checked = !val; sayUnder(ids[1], String(e && e.message || 'Could not save.'), true); }
+  }
+  // Paint the real switches and the user's own cadence line on the first card.
+  async function renderOwnAutomation(){
+    if(!(window.__CLMS_REAL && state.currentUser)) return;
+    const role = state.currentUser.role;
+    const nameEl = document.getElementById('own-cadence-name'), descEl = document.getElementById('own-cadence-desc'), trig = document.getElementById('own-cadence-trigger');
+    if(nameEl) nameEl.textContent = 'My Automated Cadence';
+    if(descEl) descEl.innerHTML = 'Runs only on the invoices you cover (your ' + hEsc(officeWord()) + 's and customer access), from your own connected mailbox, on your days and within your limits and quiet hours. ' + (role === 'employee' ? 'Follow-ups and account statements only &#8212; demand letters and NOILs are a manager\u2019s step.' : 'Follow-ups, account statements, and your demand-letter and NOIL days.') + ' Switch it on or off here or on <b>My Account &rarr; Contact Frequency</b>.';
+    const credit = document.getElementById('auto-credit'); if(credit) credit.checked = !!state.currentUser.creditInEmails;
+    try{
+      const res = await fetch('/api/cadence-settings', { credentials: 'same-origin' });
+      const d = await res.json();
+      if(!d || !d.ok || !d.settings) return;
+      const st = d.settings;
+      const en = document.getElementById('auto-cadence'); if(en) en.checked = !!st.enabled;
+      const rv = document.getElementById('auto-review'); if(rv) rv.checked = st.require_review !== false;
+      const days = (st.contact_days || []).join(' \u00b7 ') || '\u2014';
+      if(trig) trig.textContent = 'MY CADENCE: ' + days + (st.demand_letter_day && role !== 'employee' ? ' \u00b7 ' + st.demand_letter_day + ' (Demand)' : '') + (st.noil_day && role !== 'employee' ? ' \u00b7 ' + st.noil_day + ' (NOIL)' : '') + ' \u00b7 max ' + (st.max_per_week || 2) + '/wk' + (st.quiet_start ? ' \u00b7 quiet ' + st.quiet_start + '\u2013' + (st.quiet_end || '') : '');
+    }catch(e){}
   }
 
   // Team cadences: read for everyone, editable for your own row and (for
@@ -9647,6 +9741,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
     } catch (e) { showToast('Could not save that cadence.'); }
   }
   function renderAutomationsFeed(){
+    renderOwnAutomation();
     renderTeamCadences();
     const el = document.getElementById('automation-feed');
     const combined = [
@@ -9821,7 +9916,7 @@ Details:
 - Unit / apartment number: ${inv.unitNumber || 'none on file'}
 - Account: ${inv.qboParent && acctKey(inv.qboParent) !== acctKey(inv.name) ? inv.name + ' (under ' + inv.qboParent + ')' : inv.name}
 - Work completed (invoice line items): ${inv.workDescription ? inv.workDescription.replace(/\n/g, '; ') : inv.scopeOfWork}
-- Always state the account name, and the PO number and unit number when they are on file, so the payer can match the invoice in their system.${creditPromptLine(inv, balance)}
+- Always state the account name, and the PO number and unit number when they are on file, so the payer can match the invoice in their system.${creditPromptLine(inv, balance, 'invoice')}
 - Payer type: ${PAYER_LABELS[inv.payer]}
 - Recipient: ${recipientDisplayName(inv, recipient)}
 - Prior follow-ups sent: ${inv.followups}
@@ -10090,6 +10185,7 @@ Hard rules - these override everything above:
     updateRecipientUI();
 
     renderDraftDocs();
+    renderCreditChoice('invoice', currentInvoice);
     const dn = document.getElementById('draft-upload-note'); if(dn) dn.textContent = '';
     // Stored documents are loaded lazily, so Draft Now from the queue sees them too.
     if(isRemoteInvoice(currentInvoice)) loadRemoteDocuments(currentInvoice);
@@ -10269,16 +10365,20 @@ Hard rules - these override everything above:
   // The signer's own messaging identity, shown under the draft so the person
   // approving it sees exactly how the email will be signed.
   let signatureCache = null;
+  // An uploaded signature image (My Account -> Contact Frequency) is shown as
+  // the image itself; otherwise the typed lines.
+  let signatureHtmlCache = null;
+  function paintSignature(el){ if(!el) return; if(signatureHtmlCache){ el.innerHTML = signatureHtmlCache; } else { el.textContent = signatureCache || ''; } }
   async function renderSignaturePreview(){
     const wrap = document.getElementById('sig-preview');
     const body = document.getElementById('sig-preview-text');
     if(!wrap || !body) return;
     if(!state.currentUser){ wrap.style.display = 'none'; return; }
-    if(signatureCache){ body.textContent = signatureCache; wrap.style.display = ''; }
+    if(signatureCache){ paintSignature(body); wrap.style.display = ''; }
     try{
       const res = await fetch('/api/cadence-settings', { credentials: 'same-origin' });
       const data = await res.json();
-      if(data && data.ok && data.signature){ signatureCache = data.signature; body.textContent = data.signature; wrap.style.display = ''; }
+      if(data && data.ok && data.signature){ signatureCache = data.signature; signatureHtmlCache = data.image && data.signatureHtml ? data.signatureHtml : null; paintSignature(body); wrap.style.display = ''; }
     }catch(e){}
   }
   function closeDrawer(){ document.getElementById('overlay').classList.remove('open'); }
@@ -10325,7 +10425,7 @@ Hard rules - these override everything above:
     box.innerHTML = iesTick + (docs.length ? docs.map(d => `
       <div class="doc-check">
         <input type="checkbox" id="chk-${d.id}" value="${d.id}" ${checked[String(d.id)] === false ? '' : 'checked'}>
-        <label for="chk-${d.id}">${hEsc(d.label || d.name)}${d.label && d.label !== d.name ? ' <span style="color:var(--slate-soft);">(' + hEsc(d.name) + ')</span>' : ''}</label>
+        <label for="chk-${d.id}">${hEsc(d.label || d.name)}${d.label && d.label !== d.name ? ' <span style="color:var(--slate-soft);">(' + hEsc(d.name) + ')</span>' : ''}${d.source === 'ies' ? ' <span style="color:var(--slate-soft);">(attached in IES)</span>' : ''}</label>
       </div>
     `).join('') : '<div class="hint" style="margin:0 0 4px;">No ' + (iesTick ? 'other ' : '') + 'documents on this account yet. Upload one to send it with this message.</div>');
   }
@@ -10462,7 +10562,7 @@ Hard rules - these override everything above:
         draftType: currentDraftType,
         recipient: currentRecipient,
         localDate: localDay(),
-        documentIds: selectedDocs().filter(function(d){ return d.remote && /^[0-9]+$/.test(String(d.id)); }).map(function(d){ return d.id; }),
+        documentIds: selectedDocs().filter(function(d){ return d.remote && /^([0-9]+|ies-[0-9]+-[0-9]+)$/.test(String(d.id)); }).map(function(d){ return d.id; }),
         attachInvoicePdf: attachIesPdfTicked(),
         cc: (function(){ const el = document.getElementById('draft-cc'); return el ? el.value : ''; })()
       })
