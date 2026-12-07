@@ -1563,14 +1563,14 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   '<div class="freq-legend"><span><span class="dot on"></span>Follow-up scheduled</span><span><span class="dot off"></span>Automation off</span></div> ' +
   '</div> ' +
   ' ' +
-  '<div class="acct-card"> ' +
+  '<div class="acct-card" id="noilCard"> ' +
   '<h3>Notice of Intent to Lien (NOIL)</h3> ' +
   '<div class="acct-card-sub">Draft a NOIL for review once an invoice reaches a set age.</div> ' +
   '<div class="toggle-row"><div><div class="toggle-label">Enable NOIL automation</div><div class="toggle-sub">clAIms drafts a NOIL for review; nothing sends without your approval.</div></div><label class="switch"><input type="checkbox" id="noilEnabled"><span class="slider"></span></label></div> ' +
   '<div class="freq-inline-field"><label for="noilDay">Draft NOIL on day</label><input type="number" id="noilDay" min="1" max="120"><span style="font-size:12.5px;color:#615D53;">since Day 1</span></div> ' +
   '</div> ' +
   ' ' +
-  '<div class="acct-card"> ' +
+  '<div class="acct-card" id="demandCard"> ' +
   '<h3>Demand Letter</h3> ' +
   '<div class="acct-card-sub">Draft a formal demand letter for review once an invoice reaches a set age.</div> ' +
   '<div class="toggle-row"><div><div class="toggle-label">Enable Demand Letter automation</div><div class="toggle-sub">clAIms drafts a demand letter for review; nothing sends without your approval.</div></div><label class="switch"><input type="checkbox" id="demandEnabled"><span class="slider"></span></label></div> ' +
@@ -1912,7 +1912,8 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   '  function freqSet(id,fn){ var el=document.getElementById(id); if(el) fn(el); } ' +
   '  function renderFrequencyTab(){ ' +
   '    var r=role(); ' +
-  '    var canEdit=true; var isAdminHere=(r==="admin"); ' +
+  '    var canEdit=true; var isAdminHere=(r==="admin"); var isEmployee=(r==="employee"); ' +
+  '    ["noilCard","demandCard"].forEach(function(id){ var c=document.getElementById(id); if(c) c.style.display=isEmployee?"none":""; }); ' +
   '    var f=state.freq; ' +
   '    var grid=document.getElementById("freqDayGrid"); ' +
   '    grid.innerHTML=""; ' +
@@ -1955,8 +1956,8 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   '      saveBtn.addEventListener("click",function(){ ' +
   '        var payload={ ' +
   '          contactDays:f.days.slice(), ' +
-  '          noilDay:document.getElementById("noilEnabled").checked?(parseInt(document.getElementById("noilDay").value,10)||40):null, ' +
-  '          demandLetterDay:document.getElementById("demandEnabled").checked?(parseInt(document.getElementById("demandDay").value,10)||30):null, ' +
+  '          noilDay:(!isEmployee&&document.getElementById("noilEnabled").checked)?(parseInt(document.getElementById("noilDay").value,10)||40):null, ' +
+  '          demandLetterDay:(!isEmployee&&document.getElementById("demandEnabled").checked)?(parseInt(document.getElementById("demandDay").value,10)||30):null, ' +
   '          quietStart:document.getElementById("quietStart").value||null, ' +
   '          quietEnd:document.getElementById("quietEnd").value||null, ' +
   '          maxPerWeek:parseInt(document.getElementById("maxPerWeek").value,10)||2, ' +
@@ -6911,6 +6912,9 @@ if (scopeOwner) officeFilter = accountScopeQuery(scopeOwner);
 const accounts = await pgSelectAll(env, 'accounts',
 'tenant_id=' + pgEq(settings.tenant_id) + '&' + statusFilter + officeFilter + '&select=*&order=id.asc'
 ) || [];
+// An employee's cadence stops at follow-ups: demand letters and NOILs are a
+// manager's step, whatever their settings row holds.
+if (scopeOwner && scopeOwner.role === 'employee') settings = Object.assign({}, settings, { demand_letter_day: null, noil_day: null });
 const checkpoints = cadenceCheckpointsFor(settings);
 const cadenceToday = todayCentral();
 const weekAgo = new Date(now.getTime() - 7 * 86400000).toISOString();
@@ -7538,6 +7542,9 @@ const target = await pgSelectOne(env, 'users', 'id=' + pgEq(parseInt(body.userId
 if (!target) return json({ ok: false, error: 'Teammate not found' }, 404);
 targetUserId = target.id;
 }
+// Demand letters and NOILs are a manager's step: an employee's own cadence
+// never schedules them, whatever the request says.
+if (String(targetUserId) === String(user.id) && user.role === 'employee') { patch.noil_day = null; patch.demand_letter_day = null; }
 const existing = await pgSelectOne(env, 'cadence_settings',
 'tenant_id=' + pgEq(user.tenant_id) + '&user_id=' + pgEq(targetUserId) + '&select=id');
 const write = async function (p) {
