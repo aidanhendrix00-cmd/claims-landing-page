@@ -8949,7 +8949,17 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
       tile('Paid', hMoney(paid)) +
       tile('Balance due', hMoney(balance), balance > 0 ? '' : 'muted') +
       (function(){ const u = claimsOps() ? unappliedSummary(a.customerName || (inv && inv.name)) : null; return u ? tile(unappliedHeadLabel(u) + ' in QuickBooks', hMoney(u.total) + '<div class="unapplied-sub">' + hEsc([u.pays ? 'Payments ' + hMoney(u.payTotal) : '', u.cms ? 'Credit memos ' + hMoney(u.cmTotal) : ''].filter(Boolean).join(' \u00b7 ')) + '</div>', 'unapplied') : ''; })() +
-      tile('Status', hEsc(STATUS_LABELS[a.status] || a.status || '—')) +
+      // A paid invoice whose payment is dated after today reads "Paid (post dated: MM/DD/YYYY)".
+      (function(){
+        const today = localDay();
+        const future = (data.payments || []).map(function(p){ return p && p.kind !== 'credit' ? String(p.at || '').slice(0, 10) : ''; }).filter(function(d){ return d && d > today; }).sort();
+        const label = STATUS_LABELS[a.status] || a.status || '—';
+        if (a.status === 'paid' && future.length) {
+          const parts = future[0].split('-');
+          return tile('Status', hEsc(label) + ' <span style="font-weight:400;color:var(--slate-soft);">(post dated: ' + parts[1] + '/' + parts[2] + '/' + parts[0] + ')</span>');
+        }
+        return tile('Status', hEsc(label));
+      })() +
       tile('Invoice date', hDate(a.invoicedAt) + (a.invoicedAt ? (' <span style="font-weight:400;color:var(--slate-soft);">(' + hDaysSince(a.invoicedAt) + 'd)</span>') : '')) +
       // From the IES invoice: PO number, unit and what the invoice bills.
       // Revolve's payers match invoices on these, so they sit with the money.
