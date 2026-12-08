@@ -6706,6 +6706,16 @@ const v = String(body.statementEmail || '').trim().slice(0, 200);
 if (v && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return json({ ok: false, error: 'Enter a valid email address.' }, 400);
 patch.statement_email = v || null;
 }
+// The two contacts belong to the customer account, not one invoice: the
+// generic outreach contact (invoice email, first follow-up) and the point of
+// contact (one real person, every follow-up after that).
+if (Object.prototype.hasOwnProperty.call(body, 'contact')) patch.contact = String(body.contact || '').trim().slice(0, 120) || null;
+if (Object.prototype.hasOwnProperty.call(body, 'contactEmail')) {
+const v = String(body.contactEmail || '').trim().slice(0, 200);
+if (v && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return json({ ok: false, error: 'Enter a valid email address.' }, 400);
+patch.contact_email = v || null;
+}
+if (Object.prototype.hasOwnProperty.call(body, 'contactInfo')) patch.contact_info = String(body.contactInfo || '').trim().slice(0, 1000) || null;
 if (Object.prototype.hasOwnProperty.call(body, 'cadenceProfile')) { const v = String(body.cadenceProfile || '').trim().toLowerCase(); patch.cadence_profile = CADENCE_PROFILES[v] ? v : null; }
 if (Object.prototype.hasOwnProperty.call(body, 'cadenceDays')) { const n = Math.round(Number(body.cadenceDays)); patch.cadence_days = isFinite(n) && n >= 1 && n <= 365 ? n : null; }
 if (!Object.keys(patch).length) return json({ ok: false, error: 'Nothing to update' }, 400);
@@ -6725,6 +6735,8 @@ try {
 const first = await accountForUser(env, user, ids[0]);
 const what = [];
 if ('statement_email' in patch) what.push(patch.statement_email ? 'statement email set to ' + patch.statement_email : 'statement email cleared');
+if ('contact' in patch || 'contact_email' in patch) { const gc = [patch.contact, patch.contact_email].filter(Boolean).join(' '); what.push(gc ? 'generic outreach contact set to ' + gc : 'generic outreach contact cleared'); }
+if ('contact_info' in patch) what.push(patch.contact_info ? 'point of contact (follow-ups) set to ' + patch.contact_info.split(/\n/)[0].slice(0, 80) : 'point of contact cleared');
 if ('cadence_profile' in patch) what.push('cadence set to ' + (patch.cadence_profile || 'team default') + (patch.cadence_profile === 'custom' && patch.cadence_days ? ' (every ' + patch.cadence_days + ' days)' : ''));
 if (first && what.length) await logUserActivity(env, user, first, 'settings', 'Account settings for ' + (first.customer_name || 'this customer') + ': ' + what.join('; ') + ' - ' + updated + ' invoice' + (updated === 1 ? '' : 's') + '.');
 } catch (e) {}
