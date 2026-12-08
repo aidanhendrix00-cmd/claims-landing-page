@@ -7204,10 +7204,19 @@ const viaAccounts = !!opts.viaAccounts;
 const primary = items[0].account;
 const thread = await threadLoad(env, settings.tenant_id, threadKey);
 const join = threadJoin(thread, ownerMailbox, subject);
-// The IES PDF of every invoice the email is about rides along (a statement
-// carries up to ten, oldest first, within the size limit).
-let attachments = [];
-try { attachments = await qboInvoicePdfAttachments(env, items.map(function (it) { return it.account; }), 10, 0); } catch (e) { attachments = []; }
+// A statement carries the Account Statement PDF and nothing else: the newest
+// saved statement for exactly these invoices (the one the dashboard would
+// pre-select), or one built and saved now. A single-invoice email (first
+// contact, demand letter, NOIL) carries that invoice's IES PDF.
+let attachments = []; let stmtRow = null;
+if (kind === 'statement') {
+try {
+const st = await statementForAccounts(env, cadenceTenant, group.name, items.map(function (it) { return it.account; }), 'clAIms (auto - built for the automated statement)');
+if (st) { stmtRow = st.row; attachments = [{ filename: st.fileName, contentType: 'application/pdf', base64: bytesToBase64(st.bytes), source: 'statement', statementId: st.row ? st.row.id : null }]; }
+} catch (e) { attachments = []; }
+} else {
+try { attachments = await qboInvoicePdfAttachments(env, items.map(function (it) { return it.account; }), 1, 0); } catch (e) { attachments = []; }
+}
 let result = null;
 try {
 if (ownerMailbox) {
@@ -7225,6 +7234,7 @@ thread: join.thread, attachments: attachments
 } catch (e) { result = { ok: false, error: String(e) }; }
 const ok = !!(result && result.ok);
 if (ok) await threadRecord(env, settings.tenant_id, threadKey, ownerMailbox, result, join.subject, thread);
+if (ok && stmtRow && stmtRow.id) { try { await pgUpdate(env, 'account_statements', 'id=' + pgEq(stmtRow.id), { sent_at: now.toISOString(), sent_to: to }); } catch (e) {} }
 for (const it of items) {
 const a = it.account;
 const commRow = {
@@ -8515,12 +8525,66 @@ return { bytes: pdf.bytes(), total: round2(due), count: rows.length };
 // cadence is on - so nobody has to regenerate statements by hand after a
 // payment. The older statements stay as the record of what was sent.
 const STATEMENT_AUTO_MAX_PER_RUN = 12;
+function statementFileNameFor(customerName, asOf) {
+const mdy = asOf.slice(5, 7) + '-' + asOf.slice(8, 10) + '-' + asOf.slice(0, 4);
+return (mdy + ', ' + String(customerName || 'Customer') + ', Invoice Statement').replace(/[^A-Za-z0-9 ,._&()-]+/g, '_').replace(/\s+/g, ' ').slice(0, 140) + '.pdf';
+}
+async function statementIesFileLabel(env, account) {
+if (!account || !account.integration_id) return '';
+try { const conn = (await qboLoadConns(env, 'id=' + pgEq(account.integration_id)))[0]; return conn ? (conn.cfg.companyName || qboConnOfficeLabel(conn) || '') : ''; } catch (e) { return ''; }
+}
+// Builds the statement PDF for these open invoices and saves it on the account.
+async function statementBuildAndSave(env, tenant, customerName, accounts, who) {
+const ops = claimsOpsOn(tenant);
+const fileLabel = ops ? await statementIesFileLabel(env, accounts[0]) : '';
+const asOf = todayCentral();
+const built = buildStatementPdfBytes({
+companyName: tenant.company_name || 'clAIms', customerName: customerName, contact: accounts[0].contact || '', contactEmail: accounts[0].contact_email || '',
+fileCol: ops ? 'IES file' : 'Business', asOf: asOf,
+rows: accounts.map(function (a) { return { invoiceNumber: a.invoice_number || ('#' + a.id), unitNumber: a.unit_number, poNumber: a.po_number, invoiceDate: a.invoiced_at ? String(a.invoiced_at).slice(0, 10) : '', fileLabel: ops ? fileLabel : (a.department || ''), description: a.work_description || '', amount: Number(a.amount || 0), paid: Number(a.paid_amount || 0) }; })
+});
+const fileName = statementFileNameFor(customerName, asOf);
+const path = 'tenant_' + tenant.id + '/statements/auto_' + Date.now() + '_' + randomToken().slice(0, 8) + '_' + safeFileName(fileName);
+const up = await storageUpload(env, path, built.bytes, 'application/pdf');
+if (!up.ok) return null;
+let row = null;
+try {
+row = await pgInsert(env, 'account_statements', {
+tenant_id: tenant.id, customer_key: customerKey(customerName), customer_name: customerName,
+account_ids: accounts.map(function (a) { return a.id; }), invoice_count: accounts.length, total_amount: built.total,
+storage_path: path, file_name: fileName, size_bytes: built.bytes.length,
+created_by: null, created_by_name: who || 'clAIms (auto)'
+});
+} catch (e) { row = null; }
+return { row: row, bytes: built.bytes, fileName: fileName, reused: false };
+}
+// The newest saved statement that lists exactly these invoices - the one the
+// dashboard would pre-select - or a freshly built and saved one.
+async function statementForAccounts(env, tenant, customerName, accounts, who) {
+const ids = accounts.map(function (a) { return String(a.id); }).sort().join(',');
+const rows = await pgSelect(env, 'account_statements', 'tenant_id=' + pgEq(tenant.id) + '&customer_key=' + pgEq(customerKey(customerName)) + '&select=id,account_ids,storage_path,file_name,size_bytes,created_at&order=created_at.desc&limit=10') || [];
+const match = rows.find(function (r) { return (Array.isArray(r.account_ids) ? r.account_ids : []).map(String).sort().join(',') === ids; });
+if (match) {
+try {
+const res = await fetch(env.SUPABASE_URL + '/storage/v1/object/' + DOC_BUCKET + '/' + match.storage_path, { headers: { 'apikey': env.SUPABASE_SERVICE_KEY, 'Authorization': 'Bearer ' + env.SUPABASE_SERVICE_KEY } });
+if (res.ok) return { row: match, bytes: new Uint8Array(await res.arrayBuffer()), fileName: match.file_name, reused: true };
+} catch (e) {}
+}
+return statementBuildAndSave(env, tenant, customerName, accounts, who);
+}
+// Open invoices of this customer on the same IES file as `like` (an account row).
+async function statementOpenAccounts(env, tenantId, customerName, like) {
+let q = 'tenant_id=' + pgEq(tenantId) + '&status=neq.paid&select=id,invoice_number,unit_number,po_number,invoiced_at,office,integration_id,department,work_description,amount,paid_amount,customer_name,qbo_parent,contact,contact_email,do_not_contact';
+if (like && like.integration_id) q += '&integration_id=' + pgEq(like.integration_id); else if (like && like.office) q += '&office=' + pgEq(like.office);
+const ck = customerKey(customerName);
+const all = await pgSelectAll(env, 'accounts', q) || [];
+return all.filter(function (a) { return customerKey(a.qbo_parent || a.customer_name) === ck || customerKey(a.customer_name) === ck; })
+.filter(function (a) { return round2(Number(a.amount || 0) - Number(a.paid_amount || 0)) > 0.005; });
+}
 async function runStatementAutoRefresh(env) {
 let made = 0;
 try {
 const stmts = await pgSelectAll(env, 'account_statements', 'select=id,tenant_id,customer_key,customer_name,account_ids,created_at,created_by_name&order=created_at.desc') || [];
-// Newest statement per tenant + customer + IES file (the file comes from the
-// statement's own invoices, looked up below).
 const seen = {}; const perCustomer = {};
 const tenants = {};
 for (const st of stmts) {
@@ -8530,52 +8594,26 @@ if (!ids.length) continue;
 // file in practice), so the sweep stays cheap as the list grows.
 const ck = st.tenant_id + '|' + st.customer_key;
 perCustomer[ck] = (perCustomer[ck] || 0) + 1; if (perCustomer[ck] > 3) continue;
-const onStmt = await pgSelect(env, 'accounts', 'tenant_id=' + pgEq(st.tenant_id) + '&id=in.(' + ids.slice(0, 400).join(',') + ')&select=id,status,amount,paid_amount,integration_id,office,customer_name,qbo_parent,contact,contact_email') || [];
+const onStmt = await pgSelect(env, 'accounts', 'tenant_id=' + pgEq(st.tenant_id) + '&id=in.(' + ids.slice(0, 400).join(',') + ')&select=id,status,amount,paid_amount,integration_id,office') || [];
 if (!onStmt.length) continue;
 const fileKey = String(onStmt[0].integration_id || onStmt[0].office || '');
 const key = st.tenant_id + '|' + st.customer_key + '|' + fileKey;
 if (seen[key]) continue; seen[key] = 1;
 const paidSince = onStmt.some(function (a) { return a.status === 'paid' || round2(Number(a.amount || 0) - Number(a.paid_amount || 0)) <= 0.005; });
 if (!paidSince) continue;
-// What is open now for this customer on this file.
-let q = 'tenant_id=' + pgEq(st.tenant_id) + '&status=neq.paid&select=id,invoice_number,unit_number,po_number,invoiced_at,office,integration_id,department,work_description,amount,paid_amount,customer_name,qbo_parent,contact,contact_email,do_not_contact';
-if (onStmt[0].integration_id) q += '&integration_id=' + pgEq(onStmt[0].integration_id); else if (onStmt[0].office) q += '&office=' + pgEq(onStmt[0].office);
-const all = await pgSelectAll(env, 'accounts', q) || [];
-const open = all.filter(function (a) { return customerKey(a.qbo_parent || a.customer_name) === st.customer_key || customerKey(a.customer_name) === st.customer_key; })
-.filter(function (a) { return round2(Number(a.amount || 0) - Number(a.paid_amount || 0)) > 0.005; });
+const open = await statementOpenAccounts(env, st.tenant_id, st.customer_name, onStmt[0]);
 if (!open.length) continue;
 // Already current? (the newest statement lists exactly what is open)
-const openIds = open.map(function (a) { return String(a.id); }).sort().join(',');
-if (openIds === ids.slice().sort().join(',')) continue;
+if (open.map(function (a) { return String(a.id); }).sort().join(',') === ids.slice().sort().join(',')) continue;
 if (!tenants[st.tenant_id]) tenants[st.tenant_id] = await pgSelectOne(env, 'tenants', 'id=' + pgEq(st.tenant_id) + '&select=id,company_name,settings,plan');
 const tenant = tenants[st.tenant_id]; if (!tenant) continue;
-const ops = claimsOpsOn(tenant);
-let fileLabel = '';
-if (ops && onStmt[0].integration_id) { try { const conn = (await qboLoadConns(env, 'id=' + pgEq(onStmt[0].integration_id)))[0]; fileLabel = conn ? (conn.cfg.companyName || qboConnOfficeLabel(conn) || '') : ''; } catch (e) { fileLabel = ''; } }
-const asOf = todayCentral();
-const built = buildStatementPdfBytes({
-companyName: tenant.company_name || 'clAIms', customerName: st.customer_name, contact: open[0].contact || '', contactEmail: open[0].contact_email || '',
-fileCol: ops ? 'IES file' : 'Business', asOf: asOf,
-rows: open.map(function (a) { return { invoiceNumber: a.invoice_number || ('#' + a.id), unitNumber: a.unit_number, poNumber: a.po_number, invoiceDate: a.invoiced_at ? String(a.invoiced_at).slice(0, 10) : '', fileLabel: ops ? fileLabel : (a.department || ''), description: a.work_description || '', amount: Number(a.amount || 0), paid: Number(a.paid_amount || 0) }; })
-});
-const mdy = asOf.slice(5, 7) + '-' + asOf.slice(8, 10) + '-' + asOf.slice(0, 4);
-const fileName = safeFileName(st.customer_name + ', Invoice Statement, ' + mdy + '.pdf');
-const path = 'tenant_' + st.tenant_id + '/statements/auto_' + Date.now() + '_' + randomToken().slice(0, 8) + '_' + fileName;
-const up = await storageUpload(env, path, built.bytes, 'application/pdf');
-if (!up.ok) continue;
-await pgInsert(env, 'account_statements', {
-tenant_id: st.tenant_id, customer_key: st.customer_key, customer_name: st.customer_name,
-account_ids: open.map(function (a) { return a.id; }), invoice_count: open.length, total_amount: built.total,
-storage_path: path, file_name: fileName, size_bytes: built.bytes.length,
-created_by: null, created_by_name: 'clAIms (auto - an invoice on the previous statement was paid)'
-});
-made++;
+const r = await statementBuildAndSave(env, tenant, st.customer_name, open, 'clAIms (auto - an invoice on the previous statement was paid)');
+if (r) made++;
 if (made >= STATEMENT_AUTO_MAX_PER_RUN) break;
 }
 } catch (e) { console.log('statement auto-refresh: ' + String(e && e.message || e)); }
 return made;
 }
-
 async function handleStatementCreate(request, env) {
 const user = await getSessionUser(request, env);
 if (!user) return json({ ok: false }, 401);
@@ -8688,11 +8726,8 @@ const mailbox = await mailboxForUser(env, user);
 const sig = buildSignature(idSettings, user, user.company_name, mailbox && mailbox.email);
 const html = bodyWithSignature(text, sig);
 const attachments = attachStatement ? [{ filename: fileName, contentType: 'application/pdf', base64: bytesToBase64(pdfBytes), source: 'statement', statementId: statementRow ? statementRow.id : null }] : [];
-// The IES PDF of each invoice on the statement rides along too (up to ten,
-// within the size limit) unless the sender unticked it.
-if (body.attachInvoicePdf !== false) {
-try { (await qboInvoicePdfAttachments(env, accounts, 10, pdfBytes ? pdfBytes.byteLength : 0)).forEach(function (x) { attachments.push(x); }); } catch (e) {}
-}
+// A statement email carries the statement only - no per-invoice IES PDFs
+// (Revolve: "it should only be the statement report").
 // Documents stored on any invoice of the statement, ticked in the draft.
 let skippedDocs = [];
 if (Array.isArray(body.documentIds) && body.documentIds.length) {
