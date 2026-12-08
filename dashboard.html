@@ -1831,7 +1831,7 @@
     <div class="drawer-section" id="detail-tracker" style="display:none;margin-top:0;padding-top:0;border-top:none;">
       <h4>Collections Tracker</h4>
       <div class="hist-grid" id="detail-tracker-facts"></div>
-      <div class="form-row" style="margin-top:10px;"><label>Point of contact (follow-ups) <span style="font-weight:400;color:var(--slate);">(one real person for the second follow-up onward; pulled from QuickBooks, edit freely)</span></label><textarea id="detail-contact-info" rows="2" placeholder="Name, email, phone, role…" onchange="setPointOfContact(currentDetailId, this.value)"></textarea></div>
+      <div class="form-row" style="margin-top:10px;"><label>Statement email &amp; point of contact <span style="font-weight:400;color:var(--slate);">(one real person for the second follow-up onward; pulled from QuickBooks, edit freely)</span></label><textarea id="detail-contact-info" rows="2" placeholder="Name, email, phone, role…" onchange="setPointOfContact(currentDetailId, this.value)"></textarea></div>
       <div class="form-row"><label>Response summary <span style="font-weight:400;color:var(--slate);">(AI summary of the reply received)</span></label><textarea id="detail-response-summary" rows="2" placeholder="No reply logged yet" readonly style="background:var(--paper);"></textarea><button class="btn-small" style="margin-top:6px;" onclick="openReplyBox(currentDetailId)">Log a reply&hellip;</button></div>
     </div>
 
@@ -7223,8 +7223,8 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     if (m) fields.statementEmail = m[0];
     const ok = await bulkAccountSettings(targets, fields);
     if (!ok) return;
-    addActivity(inv, (next ? 'Point of contact (follow-ups) set to ' + next.split(/\n/)[0].slice(0, 80) : 'Point of contact cleared') + ' for the whole account (' + targets.length + ' invoice' + (targets.length === 1 ? '' : 's') + ').', 'manual', 'update');
-    showToast(next ? ('Point of contact saved on ' + targets.length + ' invoice' + (targets.length === 1 ? '' : 's') + (m ? '; follow-ups after the first go to ' + m[0] + '.' : '. Add an email to it so follow-ups go there.')) : 'Point of contact cleared for this account.');
+    addActivity(inv, (next ? 'Statement email & point of contact set to ' + next.split(/\n/)[0].slice(0, 80) : 'Point of contact cleared') + ' for the whole account (' + targets.length + ' invoice' + (targets.length === 1 ? '' : 's') + ').', 'manual', 'update');
+    showToast(next ? ('Statement email & point of contact saved on ' + targets.length + ' invoice' + (targets.length === 1 ? '' : 's') + (m ? '; follow-ups after the first go to ' + m[0] + '.' : '. Add an email to it so follow-ups go there.')) : 'Point of contact cleared for this account.');
     saveState(); renderNavCounts(); renderQueue();
   }
   async function setStatementEmail(id, value){
@@ -8938,7 +8938,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
     projectedPaymentDate: { kind: 'date', label: 'Projected payment' },
     currentlyWith: { kind: 'choice', label: 'Currently with', options: function(){ return Object.keys(CURRENTLY_WITH_LABELS).map(function(k){ return [k, CURRENTLY_WITH_LABELS[k]]; }); } },
     contact: { kind: 'contact', get label(){ return TENANT_DEPTS_CUSTOM ? 'Generic outreach contact (1st)' : 'Contact'; } },
-    contactInfo: { kind: 'text', label: 'Point of contact (follow-ups)', placeholder: 'Name, email, phone\u2026' },
+    contactInfo: { kind: 'text', label: 'Statement email & point of contact', placeholder: 'Name, email, phone\u2026' },
     paymentType: { kind: 'choice', label: 'Payment type', options: [['', '\u2014 Select \u2014'], ['payment_link', 'Payment Link'], ['check', 'Check'], ['ach', 'ACH'], ['credit_card', 'Credit Card'], ['wire', 'Wire/Direct Deposit']] },
     note: { kind: 'text', label: 'Notes', placeholder: 'Notes\u2026' },
     doNotContact: { kind: 'choice', get label(){ return claimsOps() ? 'Sent to Legal' : 'Sent to collections'; }, options: [['', 'No'], ['1', 'Yes \u2014 DO NOT CONTACT']] },
@@ -9092,7 +9092,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
       // mailbox; later follow-ups go to the one real person who handles it.
       tile(TENANT_DEPTS_CUSTOM ? 'Generic outreach contact (1st)' : 'Contact', hEsc(a.contact || '—') + (a.contactEmail ? ('<div style="font-weight:400;font-size:12px;">' + hEsc(a.contactEmail) + '</div>') : '') + (TENANT_DEPTS_CUSTOM ? '<div style="font-weight:400;font-size:11px;color:var(--slate-soft);margin-top:2px;">Invoice email &amp; first follow-up</div>' : ''), '', 'contact') +
       (TENANT_DEPTS_CUSTOM ? (
-        tile('Point of contact (follow-ups)', (a.contactInfo ? hEsc(a.contactInfo).replace(/\n/g, '<br>') : 'Not on file') + '<div style="font-weight:400;font-size:11px;color:var(--slate-soft);margin-top:2px;">One real person &middot; second follow-up onward' + (a.statementEmail ? ' &middot; follow-ups go to ' + hEsc(a.statementEmail) : ' &middot; add an email so follow-ups go there') + '</div>', a.contactInfo ? hEsc(a.contactInfo).replace(/\n/g, '<br>') : 'Not on file', a.contactInfo ? '' : 'muted', 'contactInfo') +
+        tile('Statement email & point of contact', (a.contactInfo ? hEsc(a.contactInfo).replace(/\n/g, '<br>') : 'Not on file') + '<div style="font-weight:400;font-size:11px;color:var(--slate-soft);margin-top:2px;">One real person &middot; second follow-up onward' + (a.statementEmail ? ' &middot; follow-ups go to ' + hEsc(a.statementEmail) : ' &middot; add an email so follow-ups go there') + '</div>', a.contactInfo ? hEsc(a.contactInfo).replace(/\n/g, '<br>') : 'Not on file', a.contactInfo ? '' : 'muted', 'contactInfo') +
         tile('Last follow-up', a.lastFollowUpAt ? (hDate(a.lastFollowUpAt) + fromAccountsBadge(a) + (a.lastFollowUpBy ? ('<div style="font-weight:400;font-size:12px;">by ' + hEsc(fromAccountsName(a.lastFollowUpBy)) + '</div>') : '')) : 'None yet', a.lastFollowUpAt ? '' : 'muted', 'lastFollowUpAt') +
         tile('Payment type', hEsc(PAYMENT_TYPE_LABELS[a.paymentType] || PAYMENT_METHOD_LABELS[a.paymentType] || a.paymentType || '—'), a.paymentType ? '' : 'muted', 'paymentType') +
         tile('Notes', a.note ? hEsc(a.note).replace(/\n/g, '<br>') : 'None', a.note ? '' : 'muted', 'note') +
