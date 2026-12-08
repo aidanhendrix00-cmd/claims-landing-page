@@ -3153,7 +3153,9 @@ function commsToJson(c, brief) {
     // The company-wide log carries a trimmed body (enough to show the message
     // at once); the per-account message view returns it in full.
     body: brief ? text.slice(0, 2500) : text, preview: text.slice(0, 160), hasBody: !!text,
-    source: c.cadence_day ? 'automation' : 'manual'
+    source: c.cadence_day ? 'automation' : 'manual',
+    // What rode along (recorded from Dec 2026; older rows have no record).
+    attachments: Array.isArray(c.attachments) ? c.attachments : (c.attachments ? [] : null)
   };
 }
 // Who sent a manual message. invoice_comms has no sender column, but every
@@ -7185,7 +7187,8 @@ tenant_id: settings.tenant_id, account_id: a.id, cadence_day: cadenceDayOf(it),
 kind: kind, recipient_role: recipient.role, recipient_email: to,
 subject: join.subject, status: ok ? 'sent' : 'failed',
 body: a.id === primary.id ? String(html || '').slice(0, COMMS_BODY_LIMIT) : null,
-error: ok ? null : String((result && result.error) || 'Send failed')
+error: ok ? null : String((result && result.error) || 'Send failed'),
+attachments: attachmentManifest(attachments)
 };
 if (it.retryRowId) { commRow.sent_at = now.toISOString(); await pgUpdate(env, 'invoice_comms', 'id=' + pgEq(it.retryRowId), commRow); }
 else { await pgInsert(env, 'invoice_comms', commRow); }
@@ -8238,7 +8241,8 @@ tenant_id: user.tenant_id, account_id: account.id, cadence_day: null,
 kind: 'manual_' + draftType, recipient_role: body.recipient || null, recipient_email: to,
 subject: subjectUsed, status: okSent ? 'sent' : 'failed',
 body: String(html || '').slice(0, COMMS_BODY_LIMIT),
-error: okSent ? null : String((result && result.error) || 'Send failed')
+error: okSent ? null : String((result && result.error) || 'Send failed'),
+attachments: attachmentManifest(attach.attachments)
 });
 
 if (!okSent) {
@@ -8428,7 +8432,7 @@ if (idSettings.reply_to) sender.replyTo = idSettings.reply_to;
 const mailbox = await mailboxForUser(env, user);
 const sig = buildSignature(idSettings, user, user.company_name, mailbox && mailbox.email);
 const html = bodyWithSignature(text, sig);
-const attachments = [{ filename: fileName, contentType: 'application/pdf', base64: bytesToBase64(pdfBytes) }];
+const attachments = [{ filename: fileName, contentType: 'application/pdf', base64: bytesToBase64(pdfBytes), source: 'statement', statementId: statementRow ? statementRow.id : null }];
 // The IES PDF of each invoice on the statement rides along too (up to ten,
 // within the size limit) unless the sender unticked it.
 if (body.attachInvoicePdf !== false) {
@@ -8472,14 +8476,17 @@ const now = new Date();
 const who = String(user.full_name || user.email || '').slice(0, 130);
 // One comm row per invoice, so the Comms Log, Last Follow-Up and every
 // account history show the statement - tagged as sent from the Accounts tab.
+const commIds = [];
 for (const a of accounts) {
-await pgInsert(env, 'invoice_comms', {
+const row = await pgInsert(env, 'invoice_comms', {
 tenant_id: user.tenant_id, account_id: a.id, cadence_day: null,
 kind: 'manual_statement', recipient_role: body.recipient || 'contact', recipient_email: to,
 subject: subjectUsed, status: okSent ? 'sent' : 'failed',
 body: String(html || '').slice(0, COMMS_BODY_LIMIT),
-error: okSent ? null : String((result && result.error) || 'Send failed')
-}).catch(function () {});
+error: okSent ? null : String((result && result.error) || 'Send failed'),
+attachments: attachmentManifest(attachments)
+}).catch(function () { return null; });
+if (row && row.id) commIds.push(row.id);
 }
 if (!okSent) return json({ ok: false, error: (result && result.error) || 'The email could not be sent.' }, 502);
 
@@ -8497,6 +8504,13 @@ storage_path: path, file_name: fileName, size_bytes: pdfBytes.length,
 created_by: user.id, created_by_name: who, sent_at: now.toISOString(), sent_to: to
 });
 } catch (e) { statementRow = null; }
+// The comm rows were written before the statement had an id: point them at it.
+if (statementRow && statementRow.id && commIds.length) {
+try {
+const manifest = attachmentManifest(attachments).map(function (m) { return m.kind === 'statement' ? Object.assign({}, m, { statementId: statementRow.id }) : m; });
+await pgUpdate(env, 'invoice_comms', 'tenant_id=' + pgEq(user.tenant_id) + '&id=in.(' + commIds.join(',') + ')', { attachments: manifest });
+} catch (e) {}
+}
 }
 } else {
 try { await pgUpdate(env, 'account_statements', 'id=' + pgEq(statementRow.id), { sent_at: now.toISOString(), sent_to: to }); } catch (e) {}
@@ -8972,7 +8986,7 @@ if (!res.ok) { skipped.push(doc.name); continue; }
 const bytes = await res.arrayBuffer();
 if (total + bytes.byteLength > ATTACH_TOTAL_LIMIT) { skipped.push(doc.name); continue; }
 total += bytes.byteLength;
-attachments.push({ filename: doc.name, contentType: doc.contentType || 'application/octet-stream', base64: bytesToBase64(bytes) });
+attachments.push({ filename: doc.name, contentType: doc.contentType || 'application/octet-stream', base64: bytesToBase64(bytes), source: 'ies', documentId: doc.id, accountId: doc.accountId });
 } catch (e) { skipped.push(doc.name); }
 }
 return { attachments: attachments, skipped: skipped, bytes: total };
@@ -9017,9 +9031,21 @@ try { pdf = await qboInvoicePdf(env, a); } catch (e) { pdf = null; }
 if (!pdf) continue;
 if (total + pdf.bytes.byteLength > ATTACH_TOTAL_LIMIT) break;
 total += pdf.bytes.byteLength;
-out.push({ filename: pdf.filename, contentType: 'application/pdf', base64: bytesToBase64(pdf.bytes) });
+out.push({ filename: pdf.filename, contentType: 'application/pdf', base64: bytesToBase64(pdf.bytes), source: 'ies_pdf', accountId: a.id });
 }
 return out;
+}
+// What rode along with a message, kept on its comm row so "Messages sent"
+// can list it: name, size, where it came from, and an id to open it again.
+function attachmentManifest(attachments) {
+return (attachments || []).map(function (a) {
+const size = a.bytes != null ? Number(a.bytes) : Math.floor(String(a.base64 || '').length * 3 / 4);
+const m = { name: String(a.filename || 'attachment').slice(0, 200), size: size, kind: a.source || 'file' };
+if (a.documentId) m.documentId = a.documentId;
+if (a.statementId) m.statementId = a.statementId;
+if (a.accountId) m.accountId = a.accountId;
+return m;
+});
 }
 // accountId may be one id or a list (a statement covers several invoices);
 // alreadyBytes counts attachments added before these so the total stays
@@ -9032,7 +9058,7 @@ if (!ids.length && !iesIds.length) return { attachments: [], skipped: [] };
 const acctIds = (Array.isArray(accountId) ? accountId : [accountId]).map(function (v) { return String(v); }).filter(function (v) { return /^[0-9]+$/.test(v); });
 if (!acctIds.length) return { attachments: [], skipped: [] };
 const acctFilter = acctIds.length === 1 ? '&account_id=' + pgEq(acctIds[0]) : '&account_id=in.(' + acctIds.join(',') + ')';
-const rows = ids.length ? (await pgSelect(env, 'documents', 'tenant_id=' + pgEq(user.tenant_id) + acctFilter + '&id=in.(' + ids.join(',') + ')&select=id,file_name,content_type,size_bytes,storage_path') || []) : [];
+const rows = ids.length ? (await pgSelect(env, 'documents', 'tenant_id=' + pgEq(user.tenant_id) + acctFilter + '&id=in.(' + ids.join(',') + ')&select=id,account_id,file_name,content_type,size_bytes,storage_path') || []) : [];
 const attachments = []; const skipped = []; let total = Number(alreadyBytes || 0);
 if (iesIds.length) {
 // IES attachments ticked in the draft, checked against these invoices.
@@ -9050,7 +9076,7 @@ if (!res.ok) { skipped.push(row.file_name); continue; }
 const bytes = await res.arrayBuffer();
 if (total + bytes.byteLength > ATTACH_TOTAL_LIMIT) { skipped.push(row.file_name); continue; }
 total += bytes.byteLength;
-attachments.push({ filename: row.file_name || ('document-' + row.id), contentType: row.content_type || 'application/octet-stream', base64: bytesToBase64(bytes) });
+attachments.push({ filename: row.file_name || ('document-' + row.id), contentType: row.content_type || 'application/octet-stream', base64: bytesToBase64(bytes), source: 'document', documentId: row.id, accountId: row.account_id });
 } catch (e) { skipped.push(row.file_name); }
 }
 return { attachments: attachments, skipped: skipped };
