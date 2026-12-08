@@ -7291,7 +7291,7 @@ if (st) { stmtRow = st.row; attachments = [{ filename: st.fileName, contentType:
 // The IES PDF of each invoice on the statement rides along too (up to ten,
 // largest open balances first, within the size limit): payers ask for the
 // invoice copies, not just the statement (Revolve, Dec 8).
-try { (await qboInvoicePdfAttachments(env, items.map(function (it) { return it.account; }), 10, attachments.reduce(function (n, a) { return n + Math.floor(String(a.base64 || '').length * 3 / 4); }, 0))).forEach(function (x) { attachments.push(x); }); } catch (e) {}
+try { const ies = await qboInvoicePdfAttachments(env, items.map(function (it) { return it.account; }), items.length, attachments.reduce(function (n, a) { return n + Math.floor(String(a.base64 || '').length * 3 / 4); }, 0), { all: true }); ies.forEach(function (x) { attachments.push(x); }); if (ies.skipped && ies.skipped.length) { const note = '<p style="margin:12px 0 0;">' + escapeHtml(iesSkippedLine(ies.skipped)) + '</p>'; html = /<\/div>\s*$/.test(html) ? html.replace(/<\/div>\s*$/, note + '</div>') : html + note; } } catch (e) {}
 } else {
 try { attachments = await qboInvoicePdfAttachments(env, items.map(function (it) { return it.account; }), 1, 0); } catch (e) { attachments = []; }
 }
@@ -8821,15 +8821,19 @@ const sender = await resolveSender(env, idUser);
 if (idSettings.reply_to) sender.replyTo = idSettings.reply_to;
 const mailbox = await mailboxForUser(env, user);
 const sig = buildSignature(idSettings, user, user.company_name, mailbox && mailbox.email);
-const html = bodyWithSignature(text, sig);
 const attachments = attachStatement ? [{ filename: fileName, contentType: 'application/pdf', base64: bytesToBase64(pdfBytes), source: 'statement', statementId: statementRow ? statementRow.id : null }] : [];
-// The IES PDF of each invoice on the statement rides along too (up to ten,
-// largest open balances first, within the size limit) unless the sender
-// unticks "Invoice PDFs from IES" in the draft. Revolve asked for these back
-// on statements sent from the Accounts tab (Dec 8).
+// The IES PDF of every open invoice on the statement rides along too, in
+// statement order, within the email size limit; any that do not fit are named
+// in the email and in the send result. The sender can untick "Invoice PDFs
+// from IES" in the draft. Revolve asked for the invoice copies (Dec 8).
+let iesSkipped = [];
 if (body.attachInvoicePdf !== false) {
-try { (await qboInvoicePdfAttachments(env, accounts, 10, pdfBytes ? pdfBytes.byteLength : 0)).forEach(function (x) { attachments.push(x); }); } catch (e) {}
+// The draft lists one box per invoice; only the ticked ones are sent for.
+const wanted = Array.isArray(body.invoicePdfIds) ? body.invoicePdfIds.map(function (v) { return String(v); }) : null;
+const pdfAccounts = wanted ? accounts.filter(function (a) { return wanted.indexOf(String(a.id)) !== -1; }) : accounts;
+try { const ies = await qboInvoicePdfAttachments(env, pdfAccounts, pdfAccounts.length, pdfBytes ? pdfBytes.byteLength : 0, { all: true }); ies.forEach(function (x) { attachments.push(x); }); iesSkipped = ies.skipped || []; } catch (e) {}
 }
+const html = bodyWithSignature(iesSkipped.length ? text + '\n\n' + iesSkippedLine(iesSkipped) : text, sig);
 // Documents stored on any invoice of the statement, ticked in the draft.
 let skippedDocs = [];
 if (Array.isArray(body.documentIds) && body.documentIds.length) {
@@ -8927,7 +8931,7 @@ author_name: who, source: 'dashboard'
 }).catch(function () {});
 await logUserActivity(env, user, a, 'followup', 'Outreach via Accounts - account statement sent to ' + to + ' - "' + subjectUsed + '" (' + accounts.length + ' invoice' + (accounts.length === 1 ? '' : 's') + ' for ' + customerName + ')' + (sentVia === 'mailbox' ? ' from their own mailbox' : ''));
 }
-return json({ ok: true, via: sentVia, to: to, subject: subjectUsed, threaded: acctJoin.joined, sentFrom: sentVia === 'mailbox' ? (mailbox && mailbox.email) : sender.from, invoices: accounts.length, attached: attachments.map(function (a) { return a.filename; }), skipped: skippedDocs, statement: statementRow ? statementToJson(statementRow) : null });
+return json({ ok: true, via: sentVia, to: to, subject: subjectUsed, threaded: acctJoin.joined, sentFrom: sentVia === 'mailbox' ? (mailbox && mailbox.email) : sender.from, invoices: accounts.length, attached: attachments.map(function (a) { return a.filename; }), skipped: skippedDocs, invoicePdfsSkipped: iesSkipped, statement: statementRow ? statementToJson(statementRow) : null });
 }
 
 // Admins register their company's sending domain, get the DNS records to add,
@@ -9417,19 +9421,35 @@ return new Response(pdf.bytes, { status: 200, headers: { 'Content-Type': 'applic
 }
 // Attachment entries (filename/base64) for the IES PDFs of the given accounts,
 // kept within the email size limit; up to `max` invoices.
-async function qboInvoicePdfAttachments(env, accounts, max, existingBytes) {
-const out = []; let total = existingBytes || 0;
-// Largest open balances first, so the ten that ride along are the ones that matter.
+// opts.all: every invoice given, in statement order (oldest first), and an
+// invoice whose PDF would push the email past the size limit is skipped so
+// the smaller ones after it still ride along; the skipped invoice numbers
+// come back on the array as .skipped. Without opts.all: the `max` largest
+// open balances, stopping at the limit.
+async function qboInvoicePdfAttachments(env, accounts, max, existingBytes, opts) {
+const out = []; out.skipped = []; let total = existingBytes || 0;
 const bal = function (a) { return Number(a.amount || 0) - Number(a.paid_amount || 0); };
-for (const a of (accounts || []).slice().sort(function (x, y) { return bal(y) - bal(x); }).slice(0, max || 10)) {
+const all = !!(opts && opts.all);
+const list = all
+? (accounts || []).slice().sort(function (x, y) { return String(x.invoiced_at || '').localeCompare(String(y.invoiced_at || '')) || String(x.invoice_number || '').localeCompare(String(y.invoice_number || ''), undefined, { numeric: true }); })
+: (accounts || []).slice().sort(function (x, y) { return bal(y) - bal(x); }).slice(0, max || 10);
+for (const a of list) {
 let pdf = null;
 try { pdf = await qboInvoicePdf(env, a); } catch (e) { pdf = null; }
 if (!pdf) continue;
-if (total + pdf.bytes.byteLength > ATTACH_TOTAL_LIMIT) break;
+if (total + pdf.bytes.byteLength > ATTACH_TOTAL_LIMIT) {
+if (all) { out.skipped.push(String(a.invoice_number || a.id)); continue; }
+break;
+}
 total += pdf.bytes.byteLength;
 out.push({ filename: pdf.filename, contentType: 'application/pdf', base64: bytesToBase64(pdf.bytes), source: 'ies_pdf', accountId: a.id });
 }
 return out;
+}
+// One line for the email when invoice copies had to be left off for size.
+function iesSkippedLine(skipped) {
+if (!skipped || !skipped.length) return '';
+return 'Invoice ' + (skipped.length === 1 ? 'copy' : 'copies') + ' for ' + skipped.map(function (n) { return '#' + n; }).join(', ') + ' could not be attached because of the email size limit. Reply to this email and we will send ' + (skipped.length === 1 ? 'it' : 'them') + ' separately.';
 }
 // What rode along with a message, kept on its comm row so "Messages sent"
 // can list it: name, size, where it came from, and an id to open it again.
