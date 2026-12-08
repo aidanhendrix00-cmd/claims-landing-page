@@ -10926,14 +10926,20 @@ function tieoutHTML(integ){
 const t = integ.tieout;
 if (!t) return `<div class="sub" style="margin-top:4px;">IES tie-out: not run yet — runs every 25 minutes once IES reads are available${integ.lastError ? '' : ' (first run within 25 minutes)'}.</div>`;
 const m2 = function(n){ return '$' + Number(n || 0).toLocaleString(undefined,{minimumFractionDigits:2, maximumFractionDigits:2}); };
-const ok = !t.mismatchCount && !t.invoices.missingInClaimsCount && !t.invoices.balanceDiffersCount;
+// Post-dated payments (entered for a date after the aging date) explain
+// themselves; they do not count against the tie-out.
+const realMismatches = (t.mismatches || []).filter(function(x){ return !x.postDated; }).length;
+const realMissing = (t.invoices.missingInClaims || []).filter(function(x){ return !x.postDated; }).length;
+const ok = !realMismatches && !realMissing && !t.invoices.balanceDiffersCount;
 const diff = Math.round((Number(t.claimsTotal) - Number(t.iesTotal)) * 100) / 100;
-let html = `<div class="sub" style="margin-top:6px;${ok ? 'color:#1F5346;' : 'color:#9A3F00;'}"><b>IES tie-out</b> as of ${hEsc(t.asOf)} (${fmtTimeAgo(t.at)}): IES aging ${m2(t.iesTotal)} vs clAIms ${m2(t.claimsTotal)}${Math.abs(diff) > 0.005 ? ' (' + (diff > 0 ? '+' : '−') + m2(Math.abs(diff)) + ')' : ' — ties'} · ${t.matched} of ${t.customers} customers match${t.mismatchCount ? ', ' + t.mismatchCount + ' differ' : ''}${t.otherItems ? ' · ' + t.otherItems + ' non-invoice A/R item' + (t.otherItems === 1 ? '' : 's') + ' (' + m2(t.otherItemsTotal) + ') carried from the aging' : ''}</div>`;
+let html = `<div class="sub" style="margin-top:6px;${ok ? 'color:#1F5346;' : 'color:#9A3F00;'}"><b>IES tie-out</b> as of ${hEsc(t.asOf)} (${fmtTimeAgo(t.at)}): IES aging ${m2(t.iesTotal)} vs clAIms ${m2(t.claimsTotal)}${Math.abs(diff) > 0.005 ? ' (' + (diff > 0 ? '+' : '−') + m2(Math.abs(diff)) + ')' : ' — ties'} · ${t.matched} of ${t.customers} customers with a balance match${realMismatches ? ', ' + realMismatches + ' differ' : ''}${t.postDatedCount ? ' · ' + t.postDatedCount + ' paid by a payment dated after ' + hEsc(t.asOf) + ' (ties tomorrow)' : ''}${t.otherItems ? ' · ' + t.otherItems + ' non-invoice A/R item' + (t.otherItems === 1 ? '' : 's') + ' (' + m2(t.otherItemsTotal) + ') carried from the aging' : ''}</div>`;
 const inv = t.invoices || {};
 if (t.mismatchCount || inv.missingInClaimsCount || inv.balanceDiffersCount || inv.missingInIesCount) {
 html += `<details style="margin-top:4px;"><summary class="sub" style="cursor:pointer;">Differences${t.mismatchCount ? ' · ' + t.mismatchCount + ' customer' + (t.mismatchCount === 1 ? '' : 's') : ''}${inv.missingInClaimsCount ? ' · ' + inv.missingInClaimsCount + ' invoice' + (inv.missingInClaimsCount === 1 ? '' : 's') + ' in IES not in clAIms' : ''}${inv.balanceDiffersCount ? ' · ' + inv.balanceDiffersCount + ' balance' + (inv.balanceDiffersCount === 1 ? '' : 's') + ' differ' : ''}${inv.missingInIesCount ? ' · ' + inv.missingInIesCount + ' open in clAIms not on the aging' : ''}</summary><div style="font-size:11.5px;margin-top:4px;max-height:220px;overflow:auto;">`;
-(t.mismatches || []).forEach(function(x){ html += `<div>${hEsc(x.customer)}: IES ${m2(x.ies)} · clAIms ${m2(x.claims)} · ${x.diff > 0 ? '+' : '−'}${m2(Math.abs(x.diff))}</div>`; });
-(inv.missingInClaims || []).forEach(function(x){ html += `<div>Invoice ${hEsc(x.num)} (${hEsc(x.customer)}, ${hEsc(x.date)}) ${m2(x.open)} open in IES — not in clAIms</div>`; });
+(t.mismatches || []).forEach(function(x){ html += `<div${x.postDated ? ' style="color:var(--slate);"' : ''}>${hEsc(x.customer)}: IES ${m2(x.ies)} · clAIms ${m2(x.claims)} · ${x.diff > 0 ? '+' : '−'}${m2(Math.abs(x.diff))}${x.postDated ? ' — paid in IES by a payment dated ' + hEsc(x.paidOn) + ', after the aging date; the aging catches up on that day' : ''}</div>`; });
+(inv.missingInClaims || []).forEach(function(x){ html += x.postDated
+  ? `<div style="color:var(--slate);">Invoice ${hEsc(x.num)} (${hEsc(x.customer)}, ${hEsc(x.date)}) ${m2(x.open)} — paid in IES${x.paidRef ? ' (ref ' + hEsc(x.paidRef) + ')' : ''} by a payment dated ${hEsc(x.paidOn)}, after the ${hEsc(t.asOf)} aging; clAIms already shows it paid</div>`
+  : `<div>Invoice ${hEsc(x.num)} (${hEsc(x.customer)}, ${hEsc(x.date)}) ${m2(x.open)} open in IES — not in clAIms</div>`; });
 (inv.balanceDiffers || []).forEach(function(x){ html += `<div>Invoice ${hEsc(x.num)} (${hEsc(x.customer)}): IES ${m2(x.ies)} · clAIms ${m2(x.claims)}</div>`; });
 (inv.missingInIes || []).forEach(function(x){ html += `<div>Invoice ${hEsc(x.num)} (${hEsc(x.customer)}) ${m2(x.open)} open in clAIms — not on the IES aging</div>`; });
 html += '</div></details>';
