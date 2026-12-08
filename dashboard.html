@@ -8560,6 +8560,36 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
     renderMessagesSent();
   }
 
+  // The files that rode along with a message, as chips that open the file
+  // again: the Account Statement PDF, the IES invoice PDF(s), stored
+  // documents, IES attachments. Recorded from Dec 2026 on; earlier sends say so.
+  const MSG_ATTACH_KIND = { statement: 'Account Statement PDF', ies_pdf: 'Invoice PDF (IES)', document: 'Document', ies: 'Attached in IES', file: 'File' };
+  function msgAttachmentsHTML(m){
+    if(m.attachments === undefined) return '<span style="color:var(--slate-soft);">\u2014</span>';
+    const list = Array.isArray(m.attachments) ? m.attachments : null;
+    if(list === null){
+      if(m.source === 'crm') return '<span style="color:var(--slate-soft);">Not recorded for sends made outside clAIms.</span>';
+      if(/statement/.test(String(m.kind || ''))) return '<span style="color:var(--slate-soft);">Account Statement PDF (sent before attachments were recorded; the file is under Statements on the account)</span>';
+      return '<span style="color:var(--slate-soft);">Sent before attachments were recorded.</span>';
+    }
+    if(!list.length) return '<span style="color:var(--slate-soft);">Nothing attached.</span>';
+    return '<span style="display:flex;flex-wrap:wrap;gap:6px;">' + list.map(function(a){
+      const kind = MSG_ATTACH_KIND[a.kind] || 'File';
+      const size = a.size > 0 ? ' · ' + (a.size >= 1048576 ? (a.size / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(a.size / 1024)) + ' KB') : '';
+      let open = '';
+      if(a.statementId) open = 'openStatementFile(' + JSON.stringify(String(a.statementId)) + ')';
+      else if(a.kind === 'ies_pdf' && (a.accountId || currentMessagesId)) open = 'openIesPdf(' + JSON.stringify(a.accountId || currentMessagesId) + ')';
+      else if(a.documentId && (a.accountId || currentMessagesId)) open = 'openHistoryDoc(' + JSON.stringify(String(a.documentId)) + ', ' + JSON.stringify(a.accountId || currentMessagesId) + ')';
+      return '<span class="badge" style="display:inline-flex;align-items:center;gap:6px;background:var(--cream, #FBFAF6);border:1px solid var(--line);border-radius:8px;padding:4px 8px;font-size:12px;' + (open ? 'cursor:pointer;' : '') + '" title="' + hEsc(kind) + '"' + (open ? ' onclick="' + hEsc(open) + '"' : '') + '>' +
+        '<span class="doc-icon" style="width:26px;height:18px;font-size:9px;line-height:18px;">' + hEsc(a.kind === 'statement' ? 'STMT' : (a.kind === 'ies_pdf' || /\.pdf$/i.test(a.name || '') ? 'PDF' : (a.kind === 'ies' ? 'IES' : 'DOC'))) + '</span>' +
+        '<span>' + hEsc(a.name || kind) + '<span style="color:var(--slate-soft);"> · ' + hEsc(kind) + size + '</span></span>' + (open ? ' <span class="hist-link">Open</span>' : '') + '</span>';
+    }).join('') + '</span>';
+  }
+  function openStatementFile(id){
+    fetch('/api/accounts/statements/download?id=' + encodeURIComponent(id), { credentials: 'same-origin' }).then(function(r){ return r.json(); })
+      .then(function(d){ if(d && d.ok && d.url){ window.open(d.url, '_blank', 'noopener'); } else showToast((d && d.error) || 'Could not open that statement.'); })
+      .catch(function(){ showToast('Could not open that statement.'); });
+  }
   function renderMessagesSent(){
     const cur = document.getElementById('msg-current');
     if(!currentMessages.length){
@@ -8574,6 +8604,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
     if(to) rows.push('<b>To</b><span>' + hEsc(to) + '</span>');
     if(m.subject) rows.push('<b>Subject</b><span class="msg-subject">' + hEsc(m.subject) + '</span>');
     rows.push('<b>Status</b><span>' + hEsc(msgStatusLabel(m.status)) + (m.error ? (' — ' + hEsc(m.error)) : '') + '</span>');
+    rows.push('<b>Attached</b><span>' + msgAttachmentsHTML(m) + '</span>');
     rows.push('<b>Sent by</b><span>' + (m.source === 'automation' ? 'Automated Reach Outs' + (m.cadenceDay ? (' · Day ' + m.cadenceDay + ' checkpoint') : '') : (m.source === 'crm' ? (sysLabel() === 'CRM' ? 'Your CRM' : sysLabel()) : 'A team member')) + '</span>');
     cur.innerHTML =
       '<div class="msg-card">' +
