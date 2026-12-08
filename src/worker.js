@@ -4622,6 +4622,18 @@ const sens = await pgSelectOne(env, 'accounts', 'tenant_id=' + pgEq(integration.
 if (sens) { commonFields.sensitive = true; commonFields.sensitive_scope = 'customer'; commonFields.sensitive_at = nowIso; commonFields.sensitive_by = sens.sensitive_by || 'Inherited from customer'; }
 } catch (e) {}
 }
+// Vendor-portal mark from the accounting system (IES "Upload Status").
+// IES marks an invoice uploaded when the team has not; it never overrides a
+// mark a teammate made in clAIms, and "Not Uploaded" only clears a mark that
+// came from IES in the first place.
+if (raw.portalUploaded === true || raw.portalUploaded === false) {
+const fromIes = !!(existing && /^IES\b/i.test(String(existing.portal_uploaded_by || '')));
+if (raw.portalUploaded) {
+if (!existing || !existing.portal_uploaded_at) { commonFields.portal_uploaded_at = nowIso; commonFields.portal_uploaded_by = 'IES (Upload Status)'; }
+} else if (existing && existing.portal_uploaded_at && fromIes) {
+commonFields.portal_uploaded_at = null; commonFields.portal_uploaded_by = null;
+}
+}
 // Last day crews were on the job - drives lien deadlines. Accept the common
 // field names CRMs use for it.
 const rawLastDay = raw.lastDayOnSite || raw.last_day_on_site || raw.lastOnSiteDate || raw.lastOnSite || raw.completionDate || raw.jobCompletedAt || raw.completedAt || null;
@@ -4991,6 +5003,18 @@ function qboCustomField(inv, re) {
 const f = (inv.CustomField || []).find(function (x) { return x && x.StringValue && String(x.StringValue).trim() && re.test(String(x.Name || '')); });
 return f ? String(f.StringValue).trim() : null;
 }
+// IES's "Upload Status" custom field (Uploaded / Not Uploaded): the team's
+// vendor-portal mark. true / false when the field carries a value, undefined
+// when the invoice has no such field or it is blank.
+function qboUploadStatus(inv) {
+const f = (inv.CustomField || []).find(function (x) { return x && /upload/i.test(String(x.Name || '')); });
+if (!f) return undefined;
+const v = String(f.StringValue || '').trim().toLowerCase();
+if (!v) return undefined;
+if (/^(not|no|un|never|pending)\b/.test(v) || /not\s*upload/.test(v)) return false;
+if (/upload|^yes$|^y$|^done$|^complete/.test(v)) return true;
+return undefined;
+}
 function qboInvoiceLines(inv) {
 return (inv.Line || []).filter(function (l) { return l && l.DetailType === 'SalesItemLineDetail'; }).map(function (l) {
 const d = l.SalesItemLineDetail || {};
@@ -5175,6 +5199,7 @@ claimNumber: qboClaimNumber(inv),
 poNumber: qboPoNumber(inv),
 unitNumber: qboUnitNumber(inv),
 workDescription: qboWorkDescription(inv),
+portalUploaded: qboUploadStatus(inv),
 office: qboConnOfficeLabel(conn) || addr.City || null,
 department: qboConnDepartment(conn, departments) || qboDepartmentKey(inv, departments),
 meta: inv.DueDate ? ('Due ' + inv.DueDate) : null,
@@ -5214,6 +5239,15 @@ if (creditIds.length) { try { for (const c of await qboFetchByIds(env, conn, 'Cr
 const items = invoices.map(function (inv) {
 return qboInvoiceToItem(inv, customersById[String(inv.CustomerRef && inv.CustomerRef.value)], departments, paymentsById, conn, creditsById);
 });
+// Which custom fields QuickBooks returns on this file (names only), kept on
+// the connection so the Integrations tab can say whether "Upload Status" is
+// visible through the API.
+try {
+const names = {}; invoices.forEach(function (inv) { (inv.CustomField || []).forEach(function (f) { if (f && f.Name) names[String(f.Name).slice(0, 60)] = (names[String(f.Name).slice(0, 60)] || 0) + (f.StringValue && String(f.StringValue).trim() ? 1 : 0); }); });
+const seen = Object.keys(names).sort();
+const prev = (conn.cfg && conn.cfg.customFields && conn.cfg.customFields.names) || [];
+if (seen.length && seen.join('|') !== prev.join('|')) await qboSaveConfig(env, conn, { customFields: { names: seen, withValues: names, at: new Date().toISOString() } });
+} catch (e) {}
 const result = await ingestAccountingItems(env, { id: conn.id, tenant_id: conn.tenant_id }, items);
 return result.processed;
 }
@@ -6105,7 +6139,7 @@ const conns = await qboLoadConns(env, 'tenant_id=' + pgEq(tenantId));
 const out = { ok: true, tenantId: tenantId, connections: [] };
 for (const conn of conns) {
 const r = { id: conn.id, company: (conn.cfg && (conn.cfg.companyName || conn.cfg.realmId)) || String(conn.id), status: conn.status,
-open: 0, withRealItem: 0, withDescription: 0, withServiceDate: 0, multiLine: 0, genericOnly: 0, nothingUsable: 0, items: {}, classes: {}, samples: [], truncated: false };
+open: 0, withRealItem: 0, withDescription: 0, withServiceDate: 0, multiLine: 0, genericOnly: 0, nothingUsable: 0, items: {}, classes: {}, customFields: {}, uploadStatus: { uploaded: 0, notUploaded: 0, blank: 0, noField: 0, uploadedSamples: [] }, samples: [], truncated: false };
 if (conn.status !== 'connected') { r.error = 'not connected'; out.connections.push(r); continue; }
 try {
 let start = 1;
@@ -6130,6 +6164,10 @@ real.forEach(function (n) { r.items[n] = (r.items[n] || 0) + 1; });
 // business inside a shared company file would carry.
 const cls = [inv.ClassRef && inv.ClassRef.name ? 'class:' + inv.ClassRef.name : '', inv.DepartmentRef && inv.DepartmentRef.name ? 'location:' + inv.DepartmentRef.name : ''].concat(lines.map(function (l) { const d = l.SalesItemLineDetail || {}; return d.ClassRef && d.ClassRef.name ? 'lineclass:' + d.ClassRef.name : ''; }));
 Array.from(new Set(cls.filter(Boolean))).forEach(function (c) { r.classes[c] = (r.classes[c] || 0) + 1; });
+// Custom fields as the API returns them, and the IES "Upload Status" mark.
+(inv.CustomField || []).forEach(function (f) { if (f && f.Name) { const k = String(f.Name).slice(0, 60); r.customFields[k] = r.customFields[k] || { withValue: 0, blank: 0, values: {} }; if (f.StringValue && String(f.StringValue).trim()) { r.customFields[k].withValue++; const v = String(f.StringValue).trim().slice(0, 40); if (Object.keys(r.customFields[k].values).length < 12) r.customFields[k].values[v] = (r.customFields[k].values[v] || 0) + 1; } else r.customFields[k].blank++; } });
+const us = qboUploadStatus(inv); const hasUs = (inv.CustomField || []).some(function (f) { return f && /upload/i.test(String(f.Name || '')); });
+if (!hasUs) r.uploadStatus.noField++; else if (us === true) { r.uploadStatus.uploaded++; if (r.uploadStatus.uploadedSamples.length < 10) r.uploadStatus.uploadedSamples.push(inv.DocNumber || inv.Id); } else if (us === false) r.uploadStatus.notUploaded++; else r.uploadStatus.blank++;
 if (r.samples.length < 6) r.samples.push({ invoice: inv.DocNumber || inv.Id, date: inv.TxnDate || null, total: inv.TotalAmt, lines: lines.slice(0, 6).map(function (l) {
 const d = l.SalesItemLineDetail || {};
 return { item: (d.ItemRef && d.ItemRef.name) || null, description: String(l.Description || '').slice(0, 120) || null, serviceDate: d.ServiceDate || null, qty: d.Qty == null ? null : d.Qty, amount: l.Amount == null ? null : l.Amount };
