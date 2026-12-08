@@ -8029,12 +8029,19 @@ Hard rules - these override everything above:
     const rows = [];
     // The Account Statement PDF (on by default): the newest saved statement for
     // these invoices when there is one, otherwise built fresh when you send.
-    // Only the statement goes with a statement email - no per-invoice PDFs.
+    // The IES invoice PDFs ride along too (ticked by default, up to ten).
     const savedLine = ctx.statementId
       ? hEsc(ctx.savedName || 'saved statement') + (ctx.savedAt ? ' &middot; saved ' + hEsc(fmtDate(String(ctx.savedAt).slice(0, 10))) : '') + ' &middot; <span class="hist-link" onclick="stmtUseSaved(false)" title="Build a new PDF from these invoices instead of the saved one">use a fresh PDF instead</span>'
       : n + ' invoice' + (n === 1 ? '' : 's') + ', built when you send' + (ctx.savedId ? ' &middot; <span class="hist-link" onclick="stmtUseSaved(true)">use the saved statement</span>' : '');
     rows.push('<div class="doc-check"><input type="checkbox" id="stmt-chk-statement" value="statement" ' + (checked['statement'] === false ? '' : 'checked') + ' onchange="stmtStatementToggled()"><label for="stmt-chk-statement">Account Statement PDF <span style="color:var(--slate-soft);">(' + savedLine + ')</span></label>' +
       '<span style="margin-left:auto;display:inline-flex;gap:4px;">' + (ctx.statementId ? '<button type="button" class="btn-small" onclick="viewSavedStatement(' + JSON.stringify(String(ctx.statementId)) + ')">View</button>' : '<button type="button" class="btn-small" id="stmt-preview-btn" onclick="previewStatementDraftPdf()">Preview</button>') + '</span></div>');
+    const iesCount = ctx.invoices.filter(hasIesPdf).length;
+    if(iesCount){
+      const iesInvs = ctx.invoices.filter(hasIesPdf).slice().sort(function(a, b){ return balanceDue(b) - balanceDue(a); }).slice(0, 10);
+      const links = iesInvs.map(function(inv){ return '<span class="hist-link" onclick="openIesPdf(' + JSON.stringify(inv.id) + ')" title="Open the IES PDF for ' + hEsc(inv.invoiceNumber || ('#' + inv.id)) + '">' + hEsc(inv.invoiceNumber || ('#' + inv.id)) + '</span>'; }).join(' <span style="color:var(--slate-soft);">&middot;</span> ');
+      rows.push('<div class="doc-check" style="flex-wrap:wrap;"><input type="checkbox" id="stmt-chk-ies" value="ies-pdf" ' + (checked['ies-pdf'] === false ? '' : 'checked') + '><label for="stmt-chk-ies">Invoice PDFs from IES <span style="color:var(--slate-soft);">(' + Math.min(iesCount, 10) + ' of ' + iesCount + (iesCount > 10 ? ', the ten largest balances' : '') + ', fetched when you send)</span></label>' +
+        '<div style="flex-basis:100%;padding-left:24px;font-size:12px;color:var(--slate-soft);">Open to check: ' + links + '</div></div>');
+    }
     const docs = stmtAllDocs();
     docs.forEach(function(x){
       const d = x.doc; const key = String(d.id); const invLbl = x.inv.invoiceNumber || ('#' + x.inv.id);
@@ -8042,7 +8049,7 @@ Hard rules - these override everything above:
         '<label for="stmt-chk-' + hEsc(key) + '">' + hEsc(d.label || d.name) + (d.label && d.label !== d.name ? ' <span style="color:var(--slate-soft);">(' + hEsc(d.name) + ')</span>' : '') + ' <span style="color:var(--slate-soft);">&middot; ' + hEsc(invLbl) + (d.source === 'ies' ? ' &middot; attached in IES' : '') + '</span></label>' +
         '<span style="margin-left:auto;display:inline-flex;gap:4px;">' + (d.source === 'ies' ? '' : '<button type="button" class="btn-small" onclick="previewDocument(' + JSON.stringify(String(d.id)) + ', ' + JSON.stringify(x.inv.id) + ')">Preview</button>') + '<button type="button" class="btn-small" onclick="downloadDoc(' + JSON.stringify(String(d.id)) + ', ' + JSON.stringify(x.inv.id) + ')">' + (d.remote ? 'Open' : 'Download') + '</button></span></div>');
     });
-    if(docs.length) rows.push('<div class="hint" style="margin:2px 0 4px;">Documents stay off unless ticked: a statement email normally carries the statement only.</div>');
+    if(docs.length) rows.push('<div class="hint" style="margin:2px 0 4px;">Stored documents stay off unless ticked.</div>');
     box.innerHTML = rows.join('');
     const tgt = document.getElementById('stmt-upload-target');
     if(tgt && (reset || !tgt.options.length)){
@@ -8050,7 +8057,7 @@ Hard rules - these override everything above:
     }
     const note = document.getElementById('stmt-upload-note'); if(note && reset) note.textContent = '';
   }
-  function stmtAttachIesTicked(){ return false; }
+  function stmtAttachIesTicked(){ const c = document.getElementById('stmt-chk-ies'); return c ? !!c.checked : false; }
   // Switch between the saved statement and a freshly built PDF.
   function stmtUseSaved(on){
     const ctx = stmtDraftCtx; if(!ctx) return;
