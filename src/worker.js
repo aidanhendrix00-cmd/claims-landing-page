@@ -5595,18 +5595,44 @@ if (!claims[k]) claims[k] = { name: top, total: 0 };
 claims[k].total = round2(claims[k].total - Number(c.amount || 0));
 }
 const keys = {}; Object.keys(qbo).forEach(function (k) { keys[k] = 1; }); Object.keys(claims).forEach(function (k) { keys[k] = 1; });
-const mismatches = []; let matched = 0, qboTotal = 0, claimsTotal = 0;
+const mismatches = []; let matched = 0, customerCount = 0, qboTotal = 0, claimsTotal = 0;
 for (const k of Object.keys(keys)) {
 const q = qbo[k] ? qbo[k].total : 0, c = claims[k] ? claims[k].total : 0;
 qboTotal = round2(qboTotal + q); claimsTotal = round2(claimsTotal + c);
-if (Math.abs(q - c) <= 0.005) { if (Math.abs(q) > 0.005 || Math.abs(c) > 0.005) matched++; continue; }
+// A customer whose open invoices and credits net to $0.00 on both sides
+// (e.g. an unapplied payment the size of the open invoice) ties, and is
+// not a customer with a balance, so it is left out of the count entirely.
+if (Math.abs(q - c) <= 0.005) { if (Math.abs(q) > 0.005 || Math.abs(c) > 0.005) { matched++; customerCount++; } continue; }
+customerCount++;
 mismatches.push({ customer: (qbo[k] || claims[k]).name, ies: q, claims: c, diff: round2(c - q) });
 }
 mismatches.sort(function (a, b) { return Math.abs(b.diff) - Math.abs(a.diff); });
 const missingInClaims = [], missingInIes = [], balanceDiffers = [];
 for (const k of Object.keys(qboInv)) { const q = qboInv[k], c = claimsInv[k]; if (!c) missingInClaims.push(q); else if (Math.abs(q.open - c.open) > 0.005) balanceDiffers.push({ num: q.num, customer: q.customer, ies: q.open, claims: c.open }); }
 for (const k of Object.keys(claimsInv)) { if (!qboInv[k]) missingInIes.push(claimsInv[k]); }
-const tieout = { at: now, asOf: asOf, iesTotal: qboTotal, claimsTotal: claimsTotal, customers: Object.keys(keys).length, matched: matched, mismatchCount: mismatches.length,
+// An invoice "open in IES, not in clAIms" is usually one clAIms already has
+// as paid by a payment dated after the aging date (a payment entered today
+// for tomorrow): the aging as of today still shows it open. Say so, and
+// mark the customer's line the same way, so nobody chases it.
+try {
+if (missingInClaims.length) {
+const nums = missingInClaims.slice(0, 60).map(function (q) { return '"' + String(q.num).replace(/"/g, '') + '"'; }).join(',');
+const paidRows = await pgSelect(env, 'accounts', 'tenant_id=' + pgEq(conn.tenant_id) + '&integration_id=' + pgEq(conn.id) + '&status=eq.paid&invoice_number=in.(' + encodeURIComponent(nums) + ')&select=id,invoice_number,customer_name,qbo_parent') || [];
+if (paidRows.length) {
+const pays = await pgSelect(env, 'invoice_payments', 'tenant_id=' + pgEq(conn.tenant_id) + '&account_id=in.(' + paidRows.map(function (r) { return r.id; }).join(',') + ')&deposited_on=gt.' + asOf + '&select=account_id,deposited_on,amount,reference') || [];
+const payByAcct = {}; pays.forEach(function (pm) { payByAcct[pm.account_id] = pm; });
+const postDatedCustomers = {};
+paidRows.forEach(function (r) {
+const pm = payByAcct[r.id]; if (!pm) return;
+const q = missingInClaims.find(function (x) { return qboNumKey(x.num) === qboNumKey(r.invoice_number); }); if (!q) return;
+q.postDated = true; q.paidOn = pm.deposited_on; q.paidRef = pm.reference || null;
+postDatedCustomers[qboKey(topFor(r.customer_name, r.qbo_parent))] = pm.deposited_on;
+});
+mismatches.forEach(function (m) { const d = postDatedCustomers[qboKey(m.customer)]; if (d && Math.abs(Math.abs(m.diff) - Math.abs(m.ies - m.claims)) < 0.01) m.postDated = true, m.paidOn = d; });
+}
+}
+} catch (e) {}
+const tieout = { at: now, asOf: asOf, iesTotal: qboTotal, claimsTotal: claimsTotal, customers: customerCount, matched: matched, mismatchCount: mismatches.length, postDatedCount: missingInClaims.filter(function (x) { return x.postDated; }).length,
 mismatches: mismatches.slice(0, QBO_AGING_LIST_MAX), otherItems: others.length, otherItemsTotal: round2(others.reduce(function (s, it) { return s + it.open; }, 0)),
 invoices: { missingInClaimsCount: missingInClaims.length, missingInClaims: missingInClaims.slice(0, QBO_AGING_LIST_MAX), missingInIesCount: missingInIes.length, missingInIes: missingInIes.slice(0, QBO_AGING_LIST_MAX), balanceDiffersCount: balanceDiffers.length, balanceDiffers: balanceDiffers.slice(0, QBO_AGING_LIST_MAX) } };
 await qboSaveConfig(env, conn, { agingAt: now, tieout: tieout });
