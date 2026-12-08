@@ -7320,7 +7320,7 @@ regularThisWeek = inInterval.length > 0;
 // How many statements this recipient has already had: the wording moves
 // from "here is your statement" to firmer reminders instead of repeating.
 const past = await pgSelect(env, 'invoice_comms',
-'tenant_id=' + pgEq(settings.tenant_id) + '&recipient_email=' + pgEq(to) + '&status=' + pgEq('sent') + '&kind=' + pgEq('statement') + '&select=sent_at&limit=500'
+'tenant_id=' + pgEq(settings.tenant_id) + '&recipient_email=' + pgEq(to) + '&status=' + pgEq('sent') + '&kind=in.(statement,manual_statement)&select=sent_at&limit=500'
 ) || [];
 const pstamps = {}; past.forEach(function (r) { pstamps[String(r.sent_at).slice(0, 16)] = 1; });
 statementsSoFar = Object.keys(pstamps).length;
@@ -8370,6 +8370,212 @@ try { rows = await pgSelect(env, 'account_statements', q) || []; }
 catch (e) { return json({ ok: false, error: 'Account statements are not set up yet (account_statements table).', code: 'no_table' }, 500); }
 return json({ ok: true, statements: rows.map(statementToJson) });
 }
+// ---- Statement PDF, built on the server --------------------------------
+// The same layout the dashboard draws with jsPDF (buildStatementPdf), written
+// as a plain PDF 1.4 file with the base-14 Helvetica fonts, so a statement can
+// be rebuilt without a browser - the auto-refresh below uses it when an invoice
+// on a saved statement gets paid.
+const HELV_W = [278,278,355,556,556,889,667,191,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,278,278,584,584,584,556,1015,667,667,722,722,667,611,778,722,278,500,667,556,833,722,778,667,778,722,667,611,722,667,944,667,667,611,278,278,278,469,556,333,556,556,500,556,556,278,556,556,222,222,500,222,833,556,556,556,556,333,500,278,556,500,722,500,500,500,334,260,334,584];
+const HELV_BW = [278,333,474,556,556,889,722,238,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,333,333,584,584,584,611,975,722,722,722,722,667,611,778,722,278,556,722,611,833,722,778,667,778,722,667,611,722,667,944,667,667,611,333,278,333,584,556,333,556,611,556,611,556,333,611,611,278,278,556,278,889,611,611,611,611,389,556,333,611,556,778,556,556,500,389,280,389,584];
+function pdfTextWidth(s, size, bold) {
+const w = bold ? HELV_BW : HELV_W; let t = 0;
+for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); t += (c >= 32 && c <= 126) ? w[c - 32] : 556; }
+return t * size / 1000;
+}
+// WinAnsi: keep Latin-1, map the common typographic characters, drop the rest.
+function pdfSafe(s) {
+return String(s == null ? '' : s).replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/–/g, '-').replace(/—/g, '-').replace(/•/g, '*').replace(/·/g, '-').replace(/[^\x20-\x7E\xA0-\xFF\n]/g, '?');
+}
+function pdfEsc(s) { return pdfSafe(s).replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)'); }
+function pdfWrap(s, size, bold, maxW) {
+const out = []; const paras = pdfSafe(s).split(/\r?\n/);
+paras.forEach(function (p) {
+const words = p.split(/\s+/).filter(Boolean); let line = '';
+if (!words.length) { out.push(''); return; }
+words.forEach(function (wd) {
+const cand = line ? line + ' ' + wd : wd;
+if (pdfTextWidth(cand, size, bold) <= maxW) { line = cand; return; }
+if (line) out.push(line);
+// A single word longer than the cell is cut hard.
+let piece = wd; while (pdfTextWidth(piece, size, bold) > maxW && piece.length > 1) { let k = piece.length; while (k > 1 && pdfTextWidth(piece.slice(0, k), size, bold) > maxW) k--; out.push(piece.slice(0, k)); piece = piece.slice(k); }
+line = piece;
+});
+out.push(line);
+});
+return out;
+}
+function MiniPdf() { this.pages = []; this.cur = null; }
+MiniPdf.prototype.addPage = function () { this.cur = []; this.pages.push(this.cur); return this; };
+MiniPdf.prototype.fill = function (r, g, b) { this.cur.push((r / 255).toFixed(3) + ' ' + (g / 255).toFixed(3) + ' ' + (b / 255).toFixed(3) + ' rg'); };
+MiniPdf.prototype.stroke = function (r, g, b) { this.cur.push((r / 255).toFixed(3) + ' ' + (g / 255).toFixed(3) + ' ' + (b / 255).toFixed(3) + ' RG'); };
+MiniPdf.prototype.rect = function (x, y, w, h) { this.cur.push(x.toFixed(2) + ' ' + (792 - y - h).toFixed(2) + ' ' + w.toFixed(2) + ' ' + h.toFixed(2) + ' re f'); };
+MiniPdf.prototype.line = function (x1, y1, x2, y2, w) { this.cur.push((w || 0.5) + ' w ' + x1.toFixed(2) + ' ' + (792 - y1).toFixed(2) + ' m ' + x2.toFixed(2) + ' ' + (792 - y2).toFixed(2) + ' l S'); };
+// y is the text baseline measured from the top of the page, like jsPDF.
+MiniPdf.prototype.text = function (x, y, s, size, bold, align) {
+const str = pdfSafe(s); if (!str) return;
+let tx = x; const w = pdfTextWidth(str, size, bold);
+if (align === 'right') tx = x - w; else if (align === 'center') tx = x - w / 2;
+this.cur.push('BT /' + (bold ? 'F2' : 'F1') + ' ' + size + ' Tf ' + tx.toFixed(2) + ' ' + (792 - y).toFixed(2) + ' Td (' + pdfEsc(str) + ') Tj ET');
+};
+MiniPdf.prototype.bytes = function () {
+const objs = []; const add = function (s) { objs.push(s); return objs.length; };
+const fontR = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
+const fontB = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
+const pagesId = objs.length + 1 + this.pages.length * 2; // placed after the page + content pairs
+const pageIds = [];
+this.pages.forEach(function (ops) {
+const content = ops.join('\n');
+const cid = add('<< /Length ' + content.length + ' >>\nstream\n' + content + '\nendstream');
+const pid = add('<< /Type /Page /Parent ' + pagesId + ' 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ' + fontR + ' 0 R /F2 ' + fontB + ' 0 R >> >> /Contents ' + cid + ' 0 R >>');
+pageIds.push(pid);
+});
+const pagesReal = add('<< /Type /Pages /Kids [' + pageIds.map(function (id) { return id + ' 0 R'; }).join(' ') + '] /Count ' + pageIds.length + ' >>');
+if (pagesReal !== pagesId) throw new Error('pdf object order');
+const catalog = add('<< /Type /Catalog /Pages ' + pagesId + ' 0 R >>');
+let out = '%PDF-1.4\n%\xE2\xE3\xCF\xD3\n'; const offsets = [];
+objs.forEach(function (o, i) { offsets.push(out.length); out += (i + 1) + ' 0 obj\n' + o + '\nendobj\n'; });
+const xref = out.length;
+out += 'xref\n0 ' + (objs.length + 1) + '\n0000000000 65535 f \n';
+offsets.forEach(function (off) { out += String(off).padStart(10, '0') + ' 00000 n \n'; });
+out += 'trailer\n<< /Size ' + (objs.length + 1) + ' /Root ' + catalog + ' 0 R >>\nstartxref\n' + xref + '\n%%EOF\n';
+const bytes = new Uint8Array(out.length);
+for (let i = 0; i < out.length; i++) bytes[i] = out.charCodeAt(i) & 0xFF;
+return bytes;
+};
+function stmtMoney(n) { return '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+function stmtDate(iso) { if (!iso) return ''; const d = new Date(String(iso).length === 10 ? iso + 'T12:00:00Z' : iso); return isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }); }
+function stmtAgeDays(iso, asOf) { if (!iso) return 0; const a = new Date(String(iso).slice(0, 10) + 'T12:00:00Z').getTime(), b = new Date(asOf + 'T12:00:00Z').getTime(); return Math.max(0, Math.round((b - a) / 86400000)); }
+// opts: { companyName, customerName, contact, contactEmail, fileCol ('IES file'|'Business'), asOf (YYYY-MM-DD),
+//         rows: [{ invoiceNumber, unitNumber, poNumber, invoiceDate, fileLabel, description, amount, paid }] }
+function buildStatementPdfBytes(opts) {
+const pdf = new MiniPdf(); pdf.addPage();
+const asOf = opts.asOf || todayCentral();
+const rows = (opts.rows || []).slice().sort(function (a, b) { return String(a.invoiceDate || '').localeCompare(String(b.invoiceDate || '')); });
+const bal = function (r) { return Math.max(0, round2(Number(r.amount || 0) - Number(r.paid || 0))); };
+const total = rows.reduce(function (s, r) { return s + Number(r.amount || 0); }, 0);
+const paid = rows.reduce(function (s, r) { return s + Number(r.paid || 0); }, 0);
+const due = rows.reduce(function (s, r) { return s + bal(r); }, 0);
+const ages = rows.filter(function (r) { return bal(r) > 0; }).map(function (r) { return stmtAgeDays(r.invoiceDate, asOf); });
+const avgAge = ages.length ? Math.round(ages.reduce(function (a, b) { return a + b; }, 0) / ages.length) : 0;
+pdf.fill(20, 20, 20); pdf.text(40, 52, 'Account Statement', 18, true);
+pdf.fill(90, 90, 90); pdf.text(40, 68, opts.companyName || '', 10, false);
+pdf.text(572, 52, 'Statement date: ' + stmtDate(asOf), 10, false, 'right');
+pdf.fill(20, 20, 20); pdf.text(40, 96, opts.customerName || '', 12, true);
+pdf.fill(90, 90, 90);
+const who = [opts.contact, opts.contactEmail].filter(Boolean).join('  |  '); if (who) pdf.text(40, 110, who, 10, false);
+pdf.text(40, who ? 124 : 110, rows.length + ' invoice' + (rows.length === 1 ? '' : 's') + '  |  Balance due ' + stmtMoney(due) + (ages.length ? '  |  Average age ' + avgAge + ' days' : ''), 10, false);
+// Table: same columns as the dashboard's statement.
+const cols = [
+{ h: 'Invoice #', w: 64 }, { h: 'PO #', w: 56 }, { h: 'Invoice date', w: 64 }, { h: 'Age', w: 32 }, { h: opts.fileCol || 'IES file', w: 72 },
+{ h: 'Description', w: 112 }, { h: 'Amount', w: 44, r: true }, { h: 'Paid', w: 44, r: true }, { h: 'Balance', w: 44, r: true }];
+const FS = 8.5, PAD = 4, LH = 10, X0 = 40;
+const headH = LH + PAD * 2;
+let y = who ? 140 : 126;
+const drawHead = function () {
+pdf.fill(23, 23, 23); pdf.rect(X0, y, 532, headH);
+pdf.fill(255, 255, 255); let x = X0;
+cols.forEach(function (c) { pdf.text(c.r ? x + c.w - PAD : x + PAD, y + PAD + LH - 2.5, c.h, FS, true, c.r ? 'right' : 'left'); x += c.w; });
+y += headH;
+};
+const footer = function (pageNo) { pdf.fill(140, 140, 140); pdf.text(306, 770, (opts.companyName || '') + '  -  Account Statement  -  ' + (opts.customerName || '') + '  -  page ' + pageNo + ' of {N}', 8, false, 'center'); };
+drawHead();
+let pageNo = 1;
+rows.forEach(function (r) {
+const cells = [
+(r.invoiceNumber || '') + (r.unitNumber ? '\nUnit ' + r.unitNumber : ''), r.poNumber || '', stmtDate(r.invoiceDate), stmtAgeDays(r.invoiceDate, asOf) + 'd', r.fileLabel || '',
+String(r.description || '').replace(/\s+/g, ' ').slice(0, 300), stmtMoney(r.amount), stmtMoney(r.paid), stmtMoney(bal(r))];
+const lines = cells.map(function (c, i) { return pdfWrap(c, FS, false, cols[i].w - PAD * 2); });
+const n = Math.max.apply(null, lines.map(function (l) { return l.length; }));
+const rowH = n * LH + PAD * 2;
+if (y + rowH > 730) { footer(pageNo); pdf.addPage(); pageNo++; y = 50; drawHead(); }
+let x = X0; pdf.fill(20, 20, 20);
+lines.forEach(function (l, i) { l.forEach(function (t, j) { pdf.text(cols[i].r ? x + cols[i].w - PAD : x + PAD, y + PAD + LH * (j + 1) - 2.5, t, FS, false, cols[i].r ? 'right' : 'left'); }); x += cols[i].w; });
+y += rowH; pdf.stroke(220, 220, 220); pdf.line(X0, y, X0 + 532, y, 0.5);
+});
+// Total row
+if (y + headH > 730) { footer(pageNo); pdf.addPage(); pageNo++; y = 50; drawHead(); }
+pdf.fill(243, 233, 216); pdf.rect(X0, y, 532, headH); pdf.fill(20, 20, 20);
+(function () { let x = X0; const vals = ['', '', '', '', '', 'Total', stmtMoney(total), stmtMoney(paid), stmtMoney(due)]; vals.forEach(function (v, i) { if (v) pdf.text(cols[i].r ? x + cols[i].w - PAD : x + PAD, y + PAD + LH - 2.5, v, FS, true, cols[i].r ? 'right' : 'left'); x += cols[i].w; }); })();
+y += headH + 22;
+if (y > 740) { footer(pageNo); pdf.addPage(); pageNo++; y = 60; }
+pdf.fill(90, 90, 90);
+pdfWrap('Please remit payment for the balance due. If any invoice has already been paid, reply with the payment details and we will reconcile it right away.', 9, false, 532).forEach(function (t, i) { pdf.text(40, y + i * 11, t, 9, false); });
+footer(pageNo);
+// Page count into every footer.
+const N = pdf.pages.length;
+pdf.pages.forEach(function (ops) { for (let i = 0; i < ops.length; i++) ops[i] = ops[i].replace(/\{N\}/, String(N)); });
+return { bytes: pdf.bytes(), total: round2(due), count: rows.length };
+}
+
+// ---- Auto-refreshed statements -----------------------------------------
+// A saved statement is a snapshot. When an invoice on the newest statement of
+// a customer account gets paid, a fresh statement of what is still open is
+// built here and saved on the account as "Customer, Invoice Statement,
+// MM-DD-YYYY.pdf" (created by "clAIms - auto"), whether or not the automated
+// cadence is on - so nobody has to regenerate statements by hand after a
+// payment. The older statements stay as the record of what was sent.
+const STATEMENT_AUTO_MAX_PER_RUN = 12;
+async function runStatementAutoRefresh(env) {
+let made = 0;
+try {
+const stmts = await pgSelectAll(env, 'account_statements', 'select=id,tenant_id,customer_key,customer_name,account_ids,created_at,created_by_name&order=created_at.desc') || [];
+// Newest statement per tenant + customer + IES file (the file comes from the
+// statement's own invoices, looked up below).
+const seen = {}; const perCustomer = {};
+const tenants = {};
+for (const st of stmts) {
+const ids = (Array.isArray(st.account_ids) ? st.account_ids : []).map(function (v) { return String(v); }).filter(function (v) { return /^[0-9]+$/.test(v); });
+if (!ids.length) continue;
+// Only the newest few statements of a customer are looked at (one per IES
+// file in practice), so the sweep stays cheap as the list grows.
+const ck = st.tenant_id + '|' + st.customer_key;
+perCustomer[ck] = (perCustomer[ck] || 0) + 1; if (perCustomer[ck] > 3) continue;
+const onStmt = await pgSelect(env, 'accounts', 'tenant_id=' + pgEq(st.tenant_id) + '&id=in.(' + ids.slice(0, 400).join(',') + ')&select=id,status,amount,paid_amount,integration_id,office,customer_name,qbo_parent,contact,contact_email') || [];
+if (!onStmt.length) continue;
+const fileKey = String(onStmt[0].integration_id || onStmt[0].office || '');
+const key = st.tenant_id + '|' + st.customer_key + '|' + fileKey;
+if (seen[key]) continue; seen[key] = 1;
+const paidSince = onStmt.some(function (a) { return a.status === 'paid' || round2(Number(a.amount || 0) - Number(a.paid_amount || 0)) <= 0.005; });
+if (!paidSince) continue;
+// What is open now for this customer on this file.
+let q = 'tenant_id=' + pgEq(st.tenant_id) + '&status=neq.paid&select=id,invoice_number,unit_number,po_number,invoiced_at,office,integration_id,department,work_description,amount,paid_amount,customer_name,qbo_parent,contact,contact_email,do_not_contact';
+if (onStmt[0].integration_id) q += '&integration_id=' + pgEq(onStmt[0].integration_id); else if (onStmt[0].office) q += '&office=' + pgEq(onStmt[0].office);
+const all = await pgSelectAll(env, 'accounts', q) || [];
+const open = all.filter(function (a) { return customerKey(a.qbo_parent || a.customer_name) === st.customer_key || customerKey(a.customer_name) === st.customer_key; })
+.filter(function (a) { return round2(Number(a.amount || 0) - Number(a.paid_amount || 0)) > 0.005; });
+if (!open.length) continue;
+// Already current? (the newest statement lists exactly what is open)
+const openIds = open.map(function (a) { return String(a.id); }).sort().join(',');
+if (openIds === ids.slice().sort().join(',')) continue;
+if (!tenants[st.tenant_id]) tenants[st.tenant_id] = await pgSelectOne(env, 'tenants', 'id=' + pgEq(st.tenant_id) + '&select=id,company_name,settings,plan');
+const tenant = tenants[st.tenant_id]; if (!tenant) continue;
+const ops = claimsOpsOn(tenant);
+let fileLabel = '';
+if (ops && onStmt[0].integration_id) { try { const conn = (await qboLoadConns(env, 'id=' + pgEq(onStmt[0].integration_id)))[0]; fileLabel = conn ? (conn.cfg.companyName || qboConnOfficeLabel(conn) || '') : ''; } catch (e) { fileLabel = ''; } }
+const asOf = todayCentral();
+const built = buildStatementPdfBytes({
+companyName: tenant.company_name || 'clAIms', customerName: st.customer_name, contact: open[0].contact || '', contactEmail: open[0].contact_email || '',
+fileCol: ops ? 'IES file' : 'Business', asOf: asOf,
+rows: open.map(function (a) { return { invoiceNumber: a.invoice_number || ('#' + a.id), unitNumber: a.unit_number, poNumber: a.po_number, invoiceDate: a.invoiced_at ? String(a.invoiced_at).slice(0, 10) : '', fileLabel: ops ? fileLabel : (a.department || ''), description: a.work_description || '', amount: Number(a.amount || 0), paid: Number(a.paid_amount || 0) }; })
+});
+const mdy = asOf.slice(5, 7) + '-' + asOf.slice(8, 10) + '-' + asOf.slice(0, 4);
+const fileName = safeFileName(st.customer_name + ', Invoice Statement, ' + mdy + '.pdf');
+const path = 'tenant_' + st.tenant_id + '/statements/auto_' + Date.now() + '_' + randomToken().slice(0, 8) + '_' + fileName;
+const up = await storageUpload(env, path, built.bytes, 'application/pdf');
+if (!up.ok) continue;
+await pgInsert(env, 'account_statements', {
+tenant_id: st.tenant_id, customer_key: st.customer_key, customer_name: st.customer_name,
+account_ids: open.map(function (a) { return a.id; }), invoice_count: open.length, total_amount: built.total,
+storage_path: path, file_name: fileName, size_bytes: built.bytes.length,
+created_by: null, created_by_name: 'clAIms (auto - an invoice on the previous statement was paid)'
+});
+made++;
+if (made >= STATEMENT_AUTO_MAX_PER_RUN) break;
+}
+} catch (e) { console.log('statement auto-refresh: ' + String(e && e.message || e)); }
+return made;
+}
+
 async function handleStatementCreate(request, env) {
 const user = await getSessionUser(request, env);
 if (!user) return json({ ok: false }, 401);
@@ -13373,6 +13579,9 @@ if (weekday !== 'Sat' && weekday !== 'Sun' && hour === 16 && minute >= 30 && min
 // Follow-up cadence runs every hour; each tenant's own quiet hours and
 // weekly send cap decide whether anything actually goes out.
 if (topOfHour) ctx.waitUntil(runCadenceSweep(env));
+// Saved statements follow payments: every ten minutes, any customer whose
+// newest statement lists an invoice that has since been paid gets a fresh one.
+if (minute % 10 < 5) ctx.waitUntil(runStatementAutoRefresh(env));
 // QuickBooks / IES syncs and first imports run from the every-minute
 // trigger handled above (wrangler.jsonc: "* * * * *"), not from here.
 // Customer replies are read from the every-minute trigger above.
