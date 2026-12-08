@@ -1371,7 +1371,7 @@
       <div class="rule-card" data-real-only="1" style="display:none;">
         <div>
           <div class="rname">Mention Unapplied Credit in My Emails</div>
-          <div class="rdesc">When a customer has unapplied payments or credit memos in IES, add a sentence about it to statements and follow-ups. <b>Off by default</b> &#8212; payers tended to reply with questions about the credit rather than pay. Senders can still tick "Mention the unapplied credit" on any individual draft.</div>
+          <div class="rdesc">When a customer has unapplied payments or credit memos in IES, add a sentence about it to statements and follow-ups. <b>Off by default</b> &#8212; payers tended to reply with questions about the credit rather than pay. The same box, "Mention Unapplied Credit in My Emails", is on every draft you write, so it can be ticked for a single email.</div>
           <div class="rtrigger">APPLIES TO: Your automated statements, and the default on every draft you write &#183; your setting only (each teammate has their own)</div>
           <div id="credit-note" style="display:none;font-size:12px;margin-top:8px;"></div>
         </div>
@@ -9950,7 +9950,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
       const en = document.getElementById('auto-cadence'); if(en) en.checked = !!st.enabled;
       const rv = document.getElementById('auto-review'); if(rv) rv.checked = st.require_review !== false;
       const days = (st.contact_days || []).join(' \u00b7 ') || '\u2014';
-      if(trig) trig.textContent = 'MY CADENCE: ' + days + (st.demand_letter_day && role !== 'employee' ? ' \u00b7 ' + st.demand_letter_day + ' (Demand)' : '') + (st.noil_day && role !== 'employee' ? ' \u00b7 ' + st.noil_day + ' (NOIL)' : '') + ' \u00b7 max ' + (st.max_per_week || 2) + '/wk' + (st.quiet_start ? ' \u00b7 quiet ' + String(st.quiet_start).slice(0,5) + '\u2013' + String(st.quiet_end || '').slice(0,5) : '');
+      const every = Number(st.interval_days) >= 1 ? Number(st.interval_days) : myCadenceDays(); if(trig) trig.textContent = 'MY CADENCE: ' + days + ' \u00b7 statements repeat every ' + every + ' day' + (every === 1 ? '' : 's') + (st.demand_letter_day && role !== 'employee' ? ' \u00b7 ' + st.demand_letter_day + ' (Demand)' : '') + (st.noil_day && role !== 'employee' ? ' \u00b7 ' + st.noil_day + ' (NOIL)' : '') + ' \u00b7 max ' + (st.max_per_week || 2) + '/wk' + (st.quiet_start ? ' \u00b7 quiet ' + String(st.quiet_start).slice(0,5) + '\u2013' + String(st.quiet_end || '').slice(0,5) : '');
     }catch(e){}
   }
 
