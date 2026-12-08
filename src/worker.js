@@ -9058,7 +9058,9 @@ return new Response(pdf.bytes, { status: 200, headers: { 'Content-Type': 'applic
 // kept within the email size limit; up to `max` invoices.
 async function qboInvoicePdfAttachments(env, accounts, max, existingBytes) {
 const out = []; let total = existingBytes || 0;
-for (const a of (accounts || []).slice(0, max || 10)) {
+// Largest open balances first, so the ten that ride along are the ones that matter.
+const bal = function (a) { return Number(a.amount || 0) - Number(a.paid_amount || 0); };
+for (const a of (accounts || []).slice().sort(function (x, y) { return bal(y) - bal(x); }).slice(0, max || 10)) {
 let pdf = null;
 try { pdf = await qboInvoicePdf(env, a); } catch (e) { pdf = null; }
 if (!pdf) continue;
