@@ -1831,7 +1831,7 @@
     <div class="drawer-section" id="detail-tracker" style="display:none;margin-top:0;padding-top:0;border-top:none;">
       <h4>Collections Tracker</h4>
       <div class="hist-grid" id="detail-tracker-facts"></div>
-      <div class="form-row" style="margin-top:10px;"><label>Point of contact <span style="font-weight:400;color:var(--slate);">(pulled from QuickBooks; edit freely)</span></label><textarea id="detail-contact-info" rows="2" placeholder="Name, email, phone, role…" onchange="setTrackerText(currentDetailId, 'contactInfo', this.value)"></textarea></div>
+      <div class="form-row" style="margin-top:10px;"><label>Point of contact (follow-ups) <span style="font-weight:400;color:var(--slate);">(one real person for the second follow-up onward; pulled from QuickBooks, edit freely)</span></label><textarea id="detail-contact-info" rows="2" placeholder="Name, email, phone, role…" onchange="setTrackerText(currentDetailId, 'contactInfo', this.value)"></textarea></div>
       <div class="form-row"><label>Response summary <span style="font-weight:400;color:var(--slate);">(AI summary of the reply received)</span></label><textarea id="detail-response-summary" rows="2" placeholder="No reply logged yet" readonly style="background:var(--paper);"></textarea><button class="btn-small" style="margin-top:6px;" onclick="openReplyBox(currentDetailId)">Log a reply&hellip;</button></div>
     </div>
 
@@ -8853,8 +8853,8 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
     lienFiled: { kind: 'choice', label: 'Lien filed', options: [['', 'No'], ['1', 'Yes']] },
     projectedPaymentDate: { kind: 'date', label: 'Projected payment' },
     currentlyWith: { kind: 'choice', label: 'Currently with', options: function(){ return Object.keys(CURRENTLY_WITH_LABELS).map(function(k){ return [k, CURRENTLY_WITH_LABELS[k]]; }); } },
-    contact: { kind: 'contact', label: 'Contact' },
-    contactInfo: { kind: 'text', label: 'Point of contact', placeholder: 'Name, email, phone\u2026' },
+    contact: { kind: 'contact', get label(){ return TENANT_DEPTS_CUSTOM ? 'Generic outreach contact (1st)' : 'Contact'; } },
+    contactInfo: { kind: 'text', label: 'Point of contact (follow-ups)', placeholder: 'Name, email, phone\u2026' },
     paymentType: { kind: 'choice', label: 'Payment type', options: [['', '\u2014 Select \u2014'], ['payment_link', 'Payment Link'], ['check', 'Check'], ['ach', 'ACH'], ['credit_card', 'Credit Card'], ['wire', 'Wire/Direct Deposit']] },
     note: { kind: 'text', label: 'Notes', placeholder: 'Notes\u2026' },
     doNotContact: { kind: 'choice', get label(){ return claimsOps() ? 'Sent to Legal' : 'Sent to collections'; }, options: [['', 'No'], ['1', 'Yes \u2014 DO NOT CONTACT']] },
@@ -9003,9 +9003,11 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
       dateTile('Projected payment', a.projectedPaymentDate, 'projectedPaymentDate') +
       tile('Currently with', hEsc(CURRENTLY_WITH_LABELS[a.currentlyWith || inv.currentlyWith] || a.currentlyWith || inv.currentlyWith || '—'), '', 'currentlyWith') +
       tile('Payer', hEsc(PAYER_LABELS[a.payer] || a.payer || '—') + (a.pa ? ' <span class="tl-badge">PA</span>' : ''), a.payer ? '' : 'muted', 'payer') +
-      tile('Contact', hEsc(a.contact || '—') + (a.contactEmail ? ('<div style="font-weight:400;font-size:12px;">' + hEsc(a.contactEmail) + '</div>') : ''), '', 'contact') +
+      // Two contacts: the invoice / first follow-up goes to the customer's generic
+      // mailbox; later follow-ups go to the one real person who handles it.
+      tile(TENANT_DEPTS_CUSTOM ? 'Generic outreach contact (1st)' : 'Contact', hEsc(a.contact || '—') + (a.contactEmail ? ('<div style="font-weight:400;font-size:12px;">' + hEsc(a.contactEmail) + '</div>') : '') + (TENANT_DEPTS_CUSTOM ? '<div style="font-weight:400;font-size:11px;color:var(--slate-soft);margin-top:2px;">Invoice email &amp; first follow-up</div>' : ''), '', 'contact') +
       (TENANT_DEPTS_CUSTOM ? (
-        tile('Point of contact', a.contactInfo ? hEsc(a.contactInfo).replace(/\n/g, '<br>') : 'Not on file', a.contactInfo ? '' : 'muted', 'contactInfo') +
+        tile('Point of contact (follow-ups)', (a.contactInfo ? hEsc(a.contactInfo).replace(/\n/g, '<br>') : 'Not on file') + '<div style="font-weight:400;font-size:11px;color:var(--slate-soft);margin-top:2px;">One real person &middot; second follow-up onward</div>', a.contactInfo ? hEsc(a.contactInfo).replace(/\n/g, '<br>') : 'Not on file', a.contactInfo ? '' : 'muted', 'contactInfo') +
         tile('Last follow-up', a.lastFollowUpAt ? (hDate(a.lastFollowUpAt) + fromAccountsBadge(a) + (a.lastFollowUpBy ? ('<div style="font-weight:400;font-size:12px;">by ' + hEsc(fromAccountsName(a.lastFollowUpBy)) + '</div>') : '')) : 'None yet', a.lastFollowUpAt ? '' : 'muted', 'lastFollowUpAt') +
         tile('Payment type', hEsc(PAYMENT_TYPE_LABELS[a.paymentType] || PAYMENT_METHOD_LABELS[a.paymentType] || a.paymentType || '—'), a.paymentType ? '' : 'muted', 'paymentType') +
         tile('Notes', a.note ? hEsc(a.note).replace(/\n/g, '<br>') : 'None', a.note ? '' : 'muted', 'note') +
