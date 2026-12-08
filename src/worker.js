@@ -6795,6 +6795,11 @@ let body;
 try { body = await request.json(); } catch (e) { return json({ ok: false, error: 'Invalid request body' }, 400); }
 const account = await accountForUser(env, user, body.accountId);
 if (!account) return json({ ok: false, error: 'Account not found' }, 404);
+// Handing an account to legal / collections (DO NOT CONTACT) is a manager or
+// admin call, whatever page the request comes from.
+if (Object.prototype.hasOwnProperty.call(body, 'doNotContact') && !!body.doNotContact !== !!account.do_not_contact && user.role !== 'admin' && user.role !== 'manager') {
+return json({ ok: false, error: 'Only managers and admins can mark an account as Sent to Legal / DO NOT CONTACT.' }, 403);
+}
 const patch = {};
 Object.keys(INVOICE_EDITABLE).forEach(function (key) {
 if (!Object.prototype.hasOwnProperty.call(body, key)) return;
@@ -7023,7 +7028,54 @@ if (payer === 'pm') return { role: 'pm', label: 'Property Manager' };
 return { role: 'homeowner', label: 'Homeowner' };
 }
 
-function cadenceEmailBody(account, checkpoint, recipient, settings, balance, sig) {
+
+// ---- Reply-aware automated outreach ---------------------------------------
+// When the customer has answered (a reply read from the inbox or logged by
+// the team), the next automated email is written around what they said rather
+// than as a generic reminder: the opening acknowledges the reply, the closing
+// asks for the next concrete step, and a promised payment date still ahead
+// holds the touch until two days after it. Without an AI key a plain template
+// sentence carries the reply instead.
+function cadenceLatestReply(accounts, now) {
+const replied = (accounts || []).filter(function (a) { return a.responded === 'replied' && a.response_summary; });
+if (!replied.length) return null;
+replied.sort(function (x, y) { return String(y.last_contact || '').localeCompare(String(x.last_contact || '')); });
+const a = replied[0];
+const day = String(a.last_contact || '').slice(0, 10);
+const daysAgo = day ? Math.max(0, Math.round((now.getTime() - new Date(day + 'T12:00:00Z').getTime()) / 86400000)) : null;
+return { summary: String(a.response_summary).slice(0, 600), day: day, daysAgo: daysAgo, invoiceNumber: a.invoice_number || null, viaStatement: a.response_kind === 'statement' };
+}
+async function cadenceReplyLines(env, reply, ctx) {
+if (!reply) return null;
+const when = reply.day ? (reply.daysAgo === 0 ? 'today' : reply.daysAgo === 1 ? 'yesterday' : reply.daysAgo + ' days ago (' + reply.day + ')') : 'recently';
+const fallback = {
+opening: 'Thank you for your reply ' + when + ' - you let us know: "' + reply.summary.replace(/\s+/g, ' ') + '". We are checking in on where that stands.',
+closing: 'Could you confirm the current status, or let us know if anything is still needed from us?',
+holdUntil: null
+};
+const apiKey = anthropicKey(env);
+if (!apiKey) return fallback;
+const prompt = 'You write the opening and closing sentences of an automated accounts-receivable email from a vendor to a customer. The email body in between lists ' + (ctx.count === 1 ? 'one open invoice' : ctx.count + ' open invoices') + ' for ' + ctx.customerName + ' totalling ' + ctx.total + '.\n' +
+'Today is ' + ctx.today + '. The customer last replied ' + when + ' and the reply was summarized as: "' + reply.summary.replace(/\s+/g, ' ') + '".\n\n' +
+'Return ONLY JSON: {"opening": "...", "closing": "...", "holdUntil": null | "YYYY-MM-DD"}.\n' +
+'- opening: one or two sentences (max 45 words) that acknowledge specifically what they said. If they gave a payment date or week that has now passed, ask politely whether the payment went out. If the date is still ahead, say you will look for it then and that this is just the current statement for their records. If they asked for something (a W-9, PO, lien waiver, portal upload, a copy of an invoice), say it is attached or being sent, or ask exactly what they need. If they disputed something, acknowledge it and ask what would resolve it. Never say "as per", never use "the customer".\n' +
+'- closing: one sentence asking for the next concrete step (a date, a confirmation, or the missing item). No greeting, no sign-off, no invoice numbers you were not given.\n' +
+'- holdUntil: if they committed to paying by a specific date or week that is still in the future, the date two days after that commitment (YYYY-MM-DD); otherwise null.';
+try {
+const res = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST',
+headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
+body: JSON.stringify({ model: AI_MODEL, max_tokens: 300, messages: [{ role: 'user', content: prompt }] }) });
+const data = await res.json();
+const out = res.ok ? (data.content || []).map(function (b) { return b.type === 'text' ? b.text : ''; }).join(' ').trim() : '';
+const m = out.match(/\{[\s\S]*\}/); if (!m) return fallback;
+const j = JSON.parse(m[0]);
+const opening = String(j.opening || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+const closing = String(j.closing || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+const hold = /^\d{4}-\d{2}-\d{2}$/.test(String(j.holdUntil || '')) ? String(j.holdUntil) : null;
+return { opening: opening || fallback.opening, closing: closing || fallback.closing, holdUntil: hold && hold > ctx.today ? hold : null };
+} catch (e) { return fallback; }
+}
+function cadenceEmailBody(account, checkpoint, recipient, settings, balance, sig, reply) {
 const money = '$' + Number(balance || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const who = escapeHtml(recipient.label);
 const name = account.customer_name || 'your account';
@@ -7046,6 +7098,9 @@ opening = 'This is a Notice of Intent to Lien regarding the past-due invoice bel
 } else {
 opening = 'Following up again on the outstanding invoice below for ' + name + '.';
 }
+const replyAware = !!(reply && reply.opening && checkpoint.kind !== 'first_contact' && checkpoint.kind !== 'demand_letter' && checkpoint.kind !== 'noil');
+if (replyAware) opening = reply.opening + ' The invoice is below for reference.';
+const closingLine = replyAware && reply.closing ? reply.closing : 'If payment has already been sent, please reply with the details and we will reconcile it.';
 return '<div style="font-family:Arial,sans-serif;color:#171717;max-width:560px;">' +
 '<p>Hello ' + who + ',</p>' +
 '<p>' + escapeHtml(opening) + '</p>' +
@@ -7054,7 +7109,7 @@ return '<div style="font-family:Arial,sans-serif;color:#171717;max-width:560px;"
 '<tr><td style="padding:4px 10px 4px 0;color:#615D53;">Balance due</td><td style="padding:4px 0;font-weight:600;">' + escapeHtml(money) + '</td></tr>' +
 claimBit +
 '</table>' +
-'<p>If payment has already been sent, please reply with the details and we will reconcile it.</p>' +
+'<p>' + escapeHtml(closingLine) + '</p>' +
 '<p style="margin-top:18px;margin-bottom:0;">Thank you,</p>' +
 (sig ? sig.html : '<p style="margin-top:4px;">' + escapeHtml(settings.sender_name || 'Accounts Receivable') + '</p>') +
 '</div>';
@@ -7428,6 +7483,11 @@ if (regularThisWeek || sentToCustomer >= weeklyCap) { summary.skipped++; continu
 // under its age in days for a weekly touch (unique per day, so a held
 // weekly touch is not re-logged daily - see heldRecently).
 const dayOf = function (it) { return (it.due && !it.dueLogged && it.due.kind !== 'demand_letter' && it.due.kind !== 'noil') ? it.due.day : it.ageDays; };
+// What the customer last said shapes this touch (or holds it, when they
+// promised a payment date that has not arrived yet).
+const latestReply = cadenceLatestReply(regular.map(function (it) { return it.account; }), now);
+const replyLines = latestReply ? await cadenceReplyLines(env, latestReply, { count: regular.length, customerName: group.name, total: money(regular.reduce(function (s, it) { return s + it.balance; }, 0)), today: todayCentral() }) : null;
+if (replyLines && replyLines.holdUntil) { summary.skipped++; continue; }
 if (opsFlow) {
 // Every touch after the invoice's own introduction is the account statement
 // (one invoice or twenty), to the account's statement email, logged on each
@@ -7442,7 +7502,7 @@ continue;
 const credit = creditInEmails(cadenceTenant) ? await customerUnappliedCredit(env, settings.tenant_id, regular.map(function (it) { return it.account; })) : 0;
 const touchNo = statementsSoFar + 1;
 const subject = (touchNo >= 3 ? 'Reminder ' + touchNo + ': account statement - ' : 'Account statement - ') + group.name + ' (' + regular.length + ' open invoice' + (regular.length === 1 ? '' : 's') + ')';
-const html = cadenceStatementBody(group.name, regular, recipient, settings, ownerSig, now, { touchNo: touchNo, credit: credit, intervalDays: intervalDays });
+const html = cadenceStatementBody(group.name, regular, recipient, settings, ownerSig, now, { touchNo: touchNo, credit: credit, intervalDays: intervalDays, reply: replyLines });
 await cadenceDeliver(group, regular, 'statement', dayOf, subject, html, threadKeyAccount(group.name, group.office), recipient,
 function (it) { return 'Outreach via Accounts with account statement (#' + touchNo + ') sent to ' + recipient.label + ' (' + to + ') covering ' + regular.length + ' open invoice' + (regular.length === 1 ? '' : 's') + ', ' + money(total) + '.'; },
 'followup', 'Outreach via Accounts - account statement #' + touchNo + ' (' + regular.length + ' open invoice' + (regular.length === 1 ? '' : 's') + ', ' + money(total) + ') sent automatically to ' + recipient.label + ' (' + to + ')', { viaAccounts: true });
@@ -7457,7 +7517,7 @@ await cadenceHold(group, [it], kind, dayOf, recipient, (ck.kind === 'first_conta
 continue;
 }
 const subject = 'Outstanding invoice - ' + (a.customer_name || 'Invoice');
-const html = cadenceEmailBody(a, ck, recipient, settings, it.balance, ownerSig);
+const html = cadenceEmailBody(a, ck, recipient, settings, it.balance, ownerSig, replyLines);
 await cadenceDeliver(group, [it], kind, dayOf, subject, html, threadKeyInvoice(a.id), recipient,
 function () { return 'Day ' + it.ageDays + ' follow-up sent to ' + recipient.label + ' (' + to + ').'; },
 'followup', 'Day ' + it.ageDays + ' follow-up sent automatically to ' + recipient.label + ' (' + to + ')');
@@ -7470,7 +7530,7 @@ await cadenceHold(group, regular, 'statement', dayOf, recipient, 'Weekly account
 continue;
 }
 const subject = 'Account statement - ' + group.name + ' (' + regular.length + ' open invoices)';
-const html = cadenceStatementBody(group.name, regular, recipient, settings, ownerSig, now);
+const html = cadenceStatementBody(group.name, regular, recipient, settings, ownerSig, now, { reply: replyLines });
 await cadenceDeliver(group, regular, 'statement', dayOf, subject, html, threadKeyAccount(group.name, group.office), recipient,
 function (it) { return 'Account statement sent to ' + recipient.label + ' (' + to + ') covering ' + regular.length + ' open invoices, ' + money(total) + '.'; },
 'followup', 'Account statement (' + regular.length + ' open invoices, ' + money(total) + ') sent automatically to ' + recipient.label + ' (' + to + ')');
@@ -7541,6 +7601,10 @@ closing = 'We would appreciate a payment date by return email. If any invoice is
 } else {
 opening = 'Despite several reminders, the ' + n + ' below for ' + name + ' ' + (items.length === 1 ? 'remains' : 'remain') + ' unpaid, totalling ' + escapeHtml(money(total)) + (oldest >= 30 ? ' (oldest ' + oldest + ' days)' : '') + '.';
 closing = 'Please reply with a payment date or the reason payment is being held. If we do not hear back, this account will be escalated for further action.';
+}
+if (opts.reply && opts.reply.opening) {
+opening = escapeHtml(opts.reply.opening) + ' The ' + n + ' below ' + (items.length === 1 ? 'remains' : 'remain') + ' open, totalling ' + escapeHtml(money(total)) + '.';
+if (opts.reply.closing) closing = opts.reply.closing;
 }
 const creditNote = unappliedCreditSentence(opts.credit, total);
 return '<div style="font-family:Arial,sans-serif;color:#171717;max-width:620px;">' +
