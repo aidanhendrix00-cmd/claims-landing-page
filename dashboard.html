@@ -7118,7 +7118,7 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     const money = function(n){ return '$' + Number(n || 0).toLocaleString(undefined,{minimumFractionDigits:2, maximumFractionDigits:2}); };
     return `\n- Unapplied payment / credit on this customer's account in our books: ${money(c)}. Mention it in one sentence: once it is applied the remaining balance would be ${money(Math.max(0, Number(openTotal || 0) - c))}, and ask them to reply if they want it applied to a specific invoice. (This note is for the email only; it is not on the PDF.)`;
   }
-  const CADENCE_PROFILE_LABELS = { '': 'Team cadence (weekly)', standard: 'Standard (weekly)', firm: 'Firm (every 3 days)', gentle: 'Gentle (every 2 weeks)', monthly: 'Monthly', custom: 'Custom\u2026', paused: 'Paused' };
+  const CADENCE_PROFILE_LABELS = { '': 'Team cadence (weekly)', standard: 'Standard (weekly)', firm: 'Firm (every 3 days)', gentle: 'Gentle (every 2 weeks)', monthly: 'Monthly', custom: 'Custom (set days)\u2026', paused: 'Paused' };
   function cadenceProfileText(inv){ const k = String((inv && inv.cadenceProfile) || ''); if (k === 'custom') { const n = Number(inv.cadenceDays); return 'Custom' + (n >= 1 ? ' (every ' + n + ' day' + (n === 1 ? '' : 's') + ')' : ''); } return CADENCE_PROFILE_LABELS[k] || 'Team cadence'; }
   function cadenceProfileSelect(inv, scope){
     const cur = String(inv.cadenceProfile || '');
@@ -7126,11 +7126,13 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     const opts = Object.keys(CADENCE_PROFILE_LABELS).map(function(k){ return '<option value="' + k + '"' + (k === cur ? ' selected' : '') + '>' + CADENCE_PROFILE_LABELS[k] + '</option>'; }).join('');
     const days = Number(inv.cadenceDays) >= 1 ? Number(inv.cadenceDays) : '';
     // Custom: a number box for the interval sits next to the select.
-    const custom = cur === 'custom'
-      ? '<span style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--slate);white-space:nowrap;">every <input type="number" min="1" max="365" step="1" value="' + days + '" placeholder="7" title="Days between automated touches (1-365)" onclick="event.stopPropagation()" onkeydown="if(event.key===\'Enter\'){event.preventDefault();this.blur();}" onchange="event.stopPropagation();setCadenceDays(' + id + ', this.value, ' + sc + ')" style="width:52px;font-size:11px;padding:2px 4px;border:1px solid var(--line);border-radius:6px;background:#fff;"> days</span>'
-      : '';
+    const custom = cur === 'custom' ? cadenceCustomBox(id, sc, days) : '';
     return '<span class="cad-wrap" data-cad-id="' + hEsc(String(inv.id)) + '" data-cad-scope="' + hEsc(scope || 'invoice') + '" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
       '<select class="cad-select" title="How often automated outreach repeats for this ' + (scope === 'account' ? 'account' : 'invoice') + '" onclick="event.stopPropagation()" onchange="event.stopPropagation();setCadenceProfile(' + id + ', this.value, ' + sc + ')" style="font-size:11px;padding:2px 4px;border:1px solid var(--line);border-radius:6px;background:#fff;max-width:150px;">' + opts + '</select>' + custom + '</span>';
+  }
+  // The Custom control: "every [N] days  Save". Enter or Save stores it.
+  function cadenceCustomBox(id, sc, days){
+    return '<span class="cad-custom" style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--slate);white-space:nowrap;background:#FFF8E6;border:1px solid #E4C56B;border-radius:6px;padding:2px 6px;">every <input type="number" min="1" max="365" step="1" value="' + days + '" placeholder="7" title="Days between automated touches (1-365)" onclick="event.stopPropagation()" onkeydown="if(event.key===\'Enter\'){event.preventDefault();setCadenceDays(' + id + ', this.value, ' + sc + ');}" style="width:52px;font-size:11px;padding:2px 4px;border:1px solid var(--line);border-radius:6px;background:#fff;"> days <button type="button" class="btn-small btn-primary" style="padding:2px 8px;font-size:10.5px;" onclick="event.stopPropagation();setCadenceDays(' + id + ', this.parentNode.querySelector(\'input\').value, ' + sc + ')">Save</button></span>';
   }
   // Redraw every cadence control for these invoices in place (queue rows,
   // drawer tile, Accounts panel) without re-rendering whole tabs.
@@ -7150,6 +7152,16 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     const inv = findInv(id); if(!inv) return;
     const targets = cadenceTargets(inv, scope);
     const days = value === 'custom' ? (Number(inv.cadenceDays) >= 1 ? Number(inv.cadenceDays) : 7) : null;
+    if (value === 'custom') {
+      // Show the number box right away; the cadence is saved when the number is.
+      document.querySelectorAll('.cad-wrap[data-cad-id="' + CSS.escape(String(inv.id)) + '"]').forEach(function(wrap){
+        const old = wrap.querySelector('.cad-custom'); if (old) old.remove();
+        wrap.insertAdjacentHTML('beforeend', cadenceCustomBox(JSON.stringify(inv.id), JSON.stringify(scope || 'invoice'), Number(inv.cadenceDays) >= 1 ? Number(inv.cadenceDays) : ''));
+        const box = wrap.querySelector('.cad-custom input'); if (box) { box.focus(); box.select(); }
+      });
+      showToast('Type how many days between automated touches, then press Enter or Save.');
+      return;
+    }
     if (targets.length > 1) {
       const ok = await bulkAccountSettings(targets, value === 'custom' ? { cadenceProfile: 'custom', cadenceDays: days } : { cadenceProfile: value || null });
       if (!ok) { refreshCadenceControls(targets); return; }
@@ -7157,8 +7169,7 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
       for (const t of targets) { t.cadenceProfile = value || null; if (value === 'custom' && !(Number(t.cadenceDays) >= 1)) t.cadenceDays = days; await persistInvoice(t, value === 'custom' ? ['cadenceProfile', 'cadenceDays'] : ['cadenceProfile']); }
     }
     refreshCadenceControls(targets);
-    if (value === 'custom') { const box = document.querySelector('.cad-wrap[data-cad-id="' + CSS.escape(String(inv.id)) + '"] input[type=number]'); if (box) { box.focus(); box.select(); } }
-    showToast(cadenceProfileText(inv) + ' set on ' + (targets.length === 1 ? 'this invoice' : targets.length + ' invoices on this account') + (value === 'custom' ? ' - type the number of days.' : '.'));
+    showToast(cadenceProfileText(inv) + ' set on ' + (targets.length === 1 ? 'this invoice' : targets.length + ' invoices on this account') + '.');
   }
   async function setCadenceDays(id, value, scope){
     const inv = findInv(id); if(!inv) return;
@@ -7772,7 +7783,9 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     if(!(window.jspdf.jsPDF.API && window.jspdf.jsPDF.API.autoTable)) await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js');
   }
   function companyDisplayName(){ return (window.__me && window.__me.companyName) || (document.querySelector('.gh-title') && document.querySelector('.gh-title').textContent.trim()) || 'Your Company'; }
-  function statementFileName(g){ return ('Account Statement - ' + g.name + (claimsOps() && g.file ? ' - ' + (fileLabel(g.file) || g.file) : '') + ' - ' + localDay()).replace(/[^A-Za-z0-9 ._-]+/g, '_') + '.pdf'; }
+  // "12-08-2026, Customer, Invoice Statement.pdf": the date first, so statements
+  // on an account sort and read by when they were generated.
+  function statementFileName(g){ const d = localDay(); return (d.slice(5, 7) + '-' + d.slice(8, 10) + '-' + d.slice(0, 4) + ', ' + g.name + ', Invoice Statement').replace(/[^A-Za-z0-9 ,._-]+/g, '_') + '.pdf'; }
   async function buildStatementPdf(g, invoices){
     await ensurePdfLib();
     const doc = new window.jspdf.jsPDF({ orientation: 'portrait', unit: 'pt', format: 'letter' });
@@ -7896,7 +7909,15 @@ Hard rules - these override everything above:
     if(!invoices.length){ showToast('Select at least one invoice first.'); return; }
     const dnc = invoices.filter(isDoNotContact);
     if(dnc.length){ showToast((dnc[0].invoiceNumber || dnc[0].name) + ' is marked DO NOT CONTACT — untick it before sending.'); return; }
-    stmtDraftCtx = { g: g, invoices: invoices, pdf: null, statementId: saved ? saved.id : null, savedName: saved ? saved.fileName : null };
+    // No statement picked: the newest saved one that lists exactly these
+    // invoices (e.g. the one clAIms generated after a payment) is pre-selected;
+    // it can be unselected in the draft to build a fresh PDF instead.
+    if(!saved){
+      const want = invoices.map(function(i){ return String(i.id); }).sort().join(',');
+      saved = acctStatements.slice().sort(function(a, b){ return String(b.createdAt || '').localeCompare(String(a.createdAt || '')); })
+        .find(function(x){ return (x.accountIds || []).map(String).sort().join(',') === want; }) || null;
+    }
+    stmtDraftCtx = { g: g, invoices: invoices, pdf: null, statementId: saved ? saved.id : null, savedName: saved ? saved.fileName : null, savedId: saved ? saved.id : null, savedAt: saved ? saved.createdAt : null };
     document.getElementById('overlay-account').classList.remove('open');
     document.getElementById('stmt-draft-title').textContent = 'Draft account statement email — ' + g.name;
     const sm = statementSummary(invoices);
@@ -7981,27 +8002,23 @@ Hard rules - these override everything above:
     const checked = {};
     if(!reset) box.querySelectorAll('input[type=checkbox]').forEach(function(c){ checked[c.value] = c.checked; });
     const n = ctx.invoices.length;
-    const iesCount = ctx.invoices.filter(hasIesPdf).length;
     const rows = [];
-    // The statement itself goes by default; untick it to send only the invoice
-    // PDFs and documents. Preview builds the same PDF Send will, to check first.
-    rows.push('<div class="doc-check"><input type="checkbox" id="stmt-chk-statement" value="statement" ' + (checked['statement'] === false ? '' : 'checked') + ' onchange="stmtStatementToggled()"><label for="stmt-chk-statement">Account Statement PDF <span style="color:var(--slate-soft);">(' + (ctx.savedName ? hEsc(ctx.savedName) : n + ' invoice' + (n === 1 ? '' : 's') + ', built when you send') + ')</span></label>' +
+    // The Account Statement PDF (on by default): the newest saved statement for
+    // these invoices when there is one, otherwise built fresh when you send.
+    // Only the statement goes with a statement email - no per-invoice PDFs.
+    const savedLine = ctx.statementId
+      ? hEsc(ctx.savedName || 'saved statement') + (ctx.savedAt ? ' &middot; saved ' + hEsc(fmtDate(String(ctx.savedAt).slice(0, 10))) : '') + ' &middot; <span class="hist-link" onclick="stmtUseSaved(false)" title="Build a new PDF from these invoices instead of the saved one">use a fresh PDF instead</span>'
+      : n + ' invoice' + (n === 1 ? '' : 's') + ', built when you send' + (ctx.savedId ? ' &middot; <span class="hist-link" onclick="stmtUseSaved(true)">use the saved statement</span>' : '');
+    rows.push('<div class="doc-check"><input type="checkbox" id="stmt-chk-statement" value="statement" ' + (checked['statement'] === false ? '' : 'checked') + ' onchange="stmtStatementToggled()"><label for="stmt-chk-statement">Account Statement PDF <span style="color:var(--slate-soft);">(' + savedLine + ')</span></label>' +
       '<span style="margin-left:auto;display:inline-flex;gap:4px;">' + (ctx.statementId ? '<button type="button" class="btn-small" onclick="viewSavedStatement(' + JSON.stringify(String(ctx.statementId)) + ')">View</button>' : '<button type="button" class="btn-small" id="stmt-preview-btn" onclick="previewStatementDraftPdf()">Preview</button>') + '</span></div>');
-    if(iesCount){
-      // Same ten the server attaches: the largest open balances first.
-      const iesInvs = ctx.invoices.filter(hasIesPdf).slice().sort(function(a, b){ return balanceDue(b) - balanceDue(a); }).slice(0, 10);
-      const links = iesInvs.map(function(inv){ return '<span class="hist-link" onclick="openIesPdf(' + JSON.stringify(inv.id) + ')" title="Open the IES PDF for ' + hEsc(inv.invoiceNumber || ('#' + inv.id)) + '">' + hEsc(inv.invoiceNumber || ('#' + inv.id)) + '</span>'; }).join(' <span style="color:var(--slate-soft);">&middot;</span> ');
-      rows.push('<div class="doc-check" style="flex-wrap:wrap;"><input type="checkbox" id="stmt-chk-ies" value="ies-pdf" ' + (checked['ies-pdf'] === false ? '' : 'checked') + '><label for="stmt-chk-ies">Invoice PDFs from IES <span style="color:var(--slate-soft);">(' + Math.min(iesCount, 10) + ' of ' + iesCount + (iesCount > 10 ? ', the ten largest balances' : '') + ', fetched when you send)</span></label>' +
-        '<span style="flex-basis:100%;padding-left:24px;font-size:11.5px;"><span style="color:var(--slate-soft);">Open:</span> ' + links + '</span></div>');
-    }
     const docs = stmtAllDocs();
     docs.forEach(function(x){
       const d = x.doc; const key = String(d.id); const invLbl = x.inv.invoiceNumber || ('#' + x.inv.id);
-      rows.push('<div class="doc-check"><input type="checkbox" id="stmt-chk-' + hEsc(key) + '" value="' + hEsc(key) + '" ' + (checked[key] === false ? '' : 'checked') + '>' +
+      rows.push('<div class="doc-check"><input type="checkbox" id="stmt-chk-' + hEsc(key) + '" value="' + hEsc(key) + '" ' + (checked[key] === true ? 'checked' : '') + '>' +
         '<label for="stmt-chk-' + hEsc(key) + '">' + hEsc(d.label || d.name) + (d.label && d.label !== d.name ? ' <span style="color:var(--slate-soft);">(' + hEsc(d.name) + ')</span>' : '') + ' <span style="color:var(--slate-soft);">&middot; ' + hEsc(invLbl) + (d.source === 'ies' ? ' &middot; attached in IES' : '') + '</span></label>' +
         '<span style="margin-left:auto;display:inline-flex;gap:4px;">' + (d.source === 'ies' ? '' : '<button type="button" class="btn-small" onclick="previewDocument(' + JSON.stringify(String(d.id)) + ', ' + JSON.stringify(x.inv.id) + ')">Preview</button>') + '<button type="button" class="btn-small" onclick="downloadDoc(' + JSON.stringify(String(d.id)) + ', ' + JSON.stringify(x.inv.id) + ')">' + (d.remote ? 'Open' : 'Download') + '</button></span></div>');
     });
-    if(!docs.length) rows.push('<div class="hint" style="margin:4px 0;">No other documents on these invoices yet. Upload one to send it with this statement.</div>');
+    if(docs.length) rows.push('<div class="hint" style="margin:2px 0 4px;">Documents stay off unless ticked: a statement email normally carries the statement only.</div>');
     box.innerHTML = rows.join('');
     const tgt = document.getElementById('stmt-upload-target');
     if(tgt && (reset || !tgt.options.length)){
@@ -8009,13 +8026,20 @@ Hard rules - these override everything above:
     }
     const note = document.getElementById('stmt-upload-note'); if(note && reset) note.textContent = '';
   }
-  function stmtAttachIesTicked(){ const c = document.getElementById('stmt-chk-ies'); return c ? !!c.checked : true; }
+  function stmtAttachIesTicked(){ return false; }
+  // Switch between the saved statement and a freshly built PDF.
+  function stmtUseSaved(on){
+    const ctx = stmtDraftCtx; if(!ctx) return;
+    if(on && ctx.savedId){ ctx.statementId = ctx.savedId; const st = acctStatements.find(function(x){ return String(x.id) === String(ctx.savedId); }); ctx.savedName = st ? st.fileName : ctx.savedName; }
+    else { ctx.statementId = null; }
+    renderStmtDocs(false); stmtStatementToggled();
+  }
   function stmtAttachStatementTicked(){ const c = document.getElementById('stmt-chk-statement'); return c ? !!c.checked : true; }
   function stmtStatementToggled(){
     const ctx = stmtDraftCtx; const note = document.getElementById('stmt-attach-note'); if(!ctx || !note) return;
     const n = ctx.invoices.length;
     note.textContent = stmtAttachStatementTicked()
-      ? (ctx.savedName ? 'Attaching the saved statement: ' + ctx.savedName : 'A fresh Account Statement PDF for these ' + n + ' invoice' + (n === 1 ? '' : 's') + ' will be built and attached when you send.')
+      ? (ctx.statementId && ctx.savedName ? 'Attaching the saved statement: ' + ctx.savedName : 'A fresh Account Statement PDF for these ' + n + ' invoice' + (n === 1 ? '' : 's') + ' will be built and attached when you send.')
       : 'No Account Statement PDF will be attached — only the invoice PDFs and documents ticked above. Check the message still reads right without it.';
   }
   // Builds the statement PDF exactly as Send will and opens it in a new tab.
