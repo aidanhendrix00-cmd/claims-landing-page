@@ -8819,8 +8819,13 @@ const mailbox = await mailboxForUser(env, user);
 const sig = buildSignature(idSettings, user, user.company_name, mailbox && mailbox.email);
 const html = bodyWithSignature(text, sig);
 const attachments = attachStatement ? [{ filename: fileName, contentType: 'application/pdf', base64: bytesToBase64(pdfBytes), source: 'statement', statementId: statementRow ? statementRow.id : null }] : [];
-// A statement email carries the statement only - no per-invoice IES PDFs
-// (Revolve: "it should only be the statement report").
+// The IES PDF of each invoice on the statement rides along too (up to ten,
+// largest open balances first, within the size limit) unless the sender
+// unticks "Invoice PDFs from IES" in the draft. Revolve asked for these back
+// on statements sent from the Accounts tab (Dec 8).
+if (body.attachInvoicePdf !== false) {
+try { (await qboInvoicePdfAttachments(env, accounts, 10, pdfBytes ? pdfBytes.byteLength : 0)).forEach(function (x) { attachments.push(x); }); } catch (e) {}
+}
 // Documents stored on any invoice of the statement, ticked in the draft.
 let skippedDocs = [];
 if (Array.isArray(body.documentIds) && body.documentIds.length) {
