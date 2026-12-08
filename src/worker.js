@@ -7288,6 +7288,10 @@ try {
 const st = await statementForAccounts(env, cadenceTenant, group.name, items.map(function (it) { return it.account; }), 'clAIms (auto - built for the automated statement)');
 if (st) { stmtRow = st.row; attachments = [{ filename: st.fileName, contentType: 'application/pdf', base64: bytesToBase64(st.bytes), source: 'statement', statementId: st.row ? st.row.id : null }]; }
 } catch (e) { attachments = []; }
+// The IES PDF of each invoice on the statement rides along too (up to ten,
+// largest open balances first, within the size limit): payers ask for the
+// invoice copies, not just the statement (Revolve, Dec 8).
+try { (await qboInvoicePdfAttachments(env, items.map(function (it) { return it.account; }), 10, attachments.reduce(function (n, a) { return n + Math.floor(String(a.base64 || '').length * 3 / 4); }, 0))).forEach(function (x) { attachments.push(x); }); } catch (e) {}
 } else {
 try { attachments = await qboInvoicePdfAttachments(env, items.map(function (it) { return it.account; }), 1, 0); } catch (e) { attachments = []; }
 }
