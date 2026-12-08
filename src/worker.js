@@ -8445,7 +8445,11 @@ const subject = String(body.subject || ('Account Statement - ' + customerName)).
 // The statement itself: either one already saved on the account, or the PDF
 // the dashboard just built (which is then saved too, so the record exists).
 let statementRow = null; let pdfBytes = null; let fileName = '';
-if (body.statementId) {
+// The statement PDF goes unless the sender unticked it in the draft (on by default).
+const attachStatement = body.attachStatement !== false;
+if (!attachStatement) {
+// nothing to load: the email carries only the invoice PDFs and documents ticked below
+} else if (body.statementId) {
 statementRow = await pgSelectOne(env, 'account_statements', 'id=' + pgEq(body.statementId) + '&tenant_id=' + pgEq(user.tenant_id) + '&select=*');
 if (!statementRow) return json({ ok: false, error: 'That saved statement could not be found.' }, 404);
 const res = await fetch(env.SUPABASE_URL + '/storage/v1/object/' + DOC_BUCKET + '/' + statementRow.storage_path, { headers: { 'apikey': env.SUPABASE_SERVICE_KEY, 'Authorization': 'Bearer ' + env.SUPABASE_SERVICE_KEY } });
@@ -8465,11 +8469,11 @@ if (idSettings.reply_to) sender.replyTo = idSettings.reply_to;
 const mailbox = await mailboxForUser(env, user);
 const sig = buildSignature(idSettings, user, user.company_name, mailbox && mailbox.email);
 const html = bodyWithSignature(text, sig);
-const attachments = [{ filename: fileName, contentType: 'application/pdf', base64: bytesToBase64(pdfBytes), source: 'statement', statementId: statementRow ? statementRow.id : null }];
+const attachments = attachStatement ? [{ filename: fileName, contentType: 'application/pdf', base64: bytesToBase64(pdfBytes), source: 'statement', statementId: statementRow ? statementRow.id : null }] : [];
 // The IES PDF of each invoice on the statement rides along too (up to ten,
 // within the size limit) unless the sender unticked it.
 if (body.attachInvoicePdf !== false) {
-try { (await qboInvoicePdfAttachments(env, accounts, 10, pdfBytes.byteLength)).forEach(function (x) { attachments.push(x); }); } catch (e) {}
+try { (await qboInvoicePdfAttachments(env, accounts, 10, pdfBytes ? pdfBytes.byteLength : 0)).forEach(function (x) { attachments.push(x); }); } catch (e) {}
 }
 // Documents stored on any invoice of the statement, ticked in the draft.
 let skippedDocs = [];
@@ -8524,7 +8528,9 @@ if (row && row.id) commIds.push(row.id);
 if (!okSent) return json({ ok: false, error: (result && result.error) || 'The email could not be sent.' }, 502);
 
 // Save a freshly built statement on the account so it is on record.
-if (!statementRow) {
+if (!attachStatement) {
+// no statement went out, so there is nothing to put on record
+} else if (!statementRow) {
 const path = 'tenant_' + user.tenant_id + '/statements/' + Date.now() + '_' + randomToken().slice(0, 8) + '_' + fileName;
 const up = await storageUpload(env, path, pdfBytes, 'application/pdf');
 if (up.ok) {
