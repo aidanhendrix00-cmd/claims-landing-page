@@ -7963,9 +7963,17 @@ Hard rules - these override everything above:
     const n = ctx.invoices.length;
     const iesCount = ctx.invoices.filter(hasIesPdf).length;
     const rows = [];
-    rows.push('<div class="doc-check"><input type="checkbox" id="stmt-chk-statement" checked disabled><label for="stmt-chk-statement">Account Statement PDF <span style="color:var(--slate-soft);">(' + (ctx.savedName ? hEsc(ctx.savedName) : n + ' invoice' + (n === 1 ? '' : 's') + ', built when you send') + ')</span></label>' +
-      (ctx.statementId ? '<button type="button" class="btn-small" style="margin-left:auto;" onclick="viewSavedStatement(' + JSON.stringify(String(ctx.statementId)) + ')">View</button>' : '') + '</div>');
-    if(iesCount) rows.push('<div class="doc-check"><input type="checkbox" id="stmt-chk-ies" value="ies-pdf" ' + (checked['ies-pdf'] === false ? '' : 'checked') + '><label for="stmt-chk-ies">Invoice PDFs from IES <span style="color:var(--slate-soft);">(' + Math.min(iesCount, 10) + ' of ' + iesCount + (iesCount > 10 ? ', the ten largest balances' : '') + ', fetched when you send)</span></label></div>');
+    // The statement itself always goes (the box is ticked and locked on purpose);
+    // Preview builds the same PDF that will be sent so it can be checked first.
+    rows.push('<div class="doc-check"><input type="checkbox" id="stmt-chk-statement" checked disabled title="The Account Statement always goes with this email"><label for="stmt-chk-statement">Account Statement PDF <span style="color:var(--slate-soft);">(' + (ctx.savedName ? hEsc(ctx.savedName) : n + ' invoice' + (n === 1 ? '' : 's') + ', built when you send') + ' &middot; always attached)</span></label>' +
+      '<span style="margin-left:auto;display:inline-flex;gap:4px;">' + (ctx.statementId ? '<button type="button" class="btn-small" onclick="viewSavedStatement(' + JSON.stringify(String(ctx.statementId)) + ')">View</button>' : '<button type="button" class="btn-small" id="stmt-preview-btn" onclick="previewStatementDraftPdf()">Preview</button>') + '</span></div>');
+    if(iesCount){
+      // Same ten the server attaches: the largest open balances first.
+      const iesInvs = ctx.invoices.filter(hasIesPdf).slice().sort(function(a, b){ return balanceDue(b) - balanceDue(a); }).slice(0, 10);
+      const links = iesInvs.map(function(inv){ return '<span class="hist-link" onclick="openIesPdf(' + JSON.stringify(inv.id) + ')" title="Open the IES PDF for ' + hEsc(inv.invoiceNumber || ('#' + inv.id)) + '">' + hEsc(inv.invoiceNumber || ('#' + inv.id)) + '</span>'; }).join(' <span style="color:var(--slate-soft);">&middot;</span> ');
+      rows.push('<div class="doc-check" style="flex-wrap:wrap;"><input type="checkbox" id="stmt-chk-ies" value="ies-pdf" ' + (checked['ies-pdf'] === false ? '' : 'checked') + '><label for="stmt-chk-ies">Invoice PDFs from IES <span style="color:var(--slate-soft);">(' + Math.min(iesCount, 10) + ' of ' + iesCount + (iesCount > 10 ? ', the ten largest balances' : '') + ', fetched when you send)</span></label>' +
+        '<span style="flex-basis:100%;padding-left:24px;font-size:11.5px;"><span style="color:var(--slate-soft);">Open:</span> ' + links + '</span></div>');
+    }
     const docs = stmtAllDocs();
     docs.forEach(function(x){
       const d = x.doc; const key = String(d.id); const invLbl = x.inv.invoiceNumber || ('#' + x.inv.id);
@@ -7982,6 +7990,20 @@ Hard rules - these override everything above:
     const note = document.getElementById('stmt-upload-note'); if(note && reset) note.textContent = '';
   }
   function stmtAttachIesTicked(){ const c = document.getElementById('stmt-chk-ies'); return c ? !!c.checked : true; }
+  // Builds the statement PDF exactly as Send will and opens it in a new tab.
+  async function previewStatementDraftPdf(){
+    const ctx = stmtDraftCtx; if(!ctx) return;
+    const btn = document.getElementById('stmt-preview-btn');
+    if(btn){ btn.disabled = true; btn.textContent = 'Building…'; }
+    try{
+      const pdf = await buildStatementPdf(ctx.g, ctx.invoices);
+      const url = URL.createObjectURL(pdf.blob);
+      const w = window.open(url, '_blank');
+      if(!w){ const a = document.createElement('a'); a.href = url; a.download = pdf.fileName; a.click(); }
+      setTimeout(function(){ try{ URL.revokeObjectURL(url); }catch(e){} }, 60000);
+    }catch(e){ showToast('Could not build the statement preview: ' + ((e && e.message) || 'unknown error')); }
+    finally{ if(btn){ btn.disabled = false; btn.textContent = 'Preview'; } }
+  }
   function stmtSelectedDocIds(){
     const box = document.getElementById('stmt-doc-checks'); if(!box) return [];
     return Array.from(box.querySelectorAll('input[type=checkbox]:checked')).map(function(c){ return c.value; }).filter(function(v){ return /^([0-9]+|ies-[0-9]+-[0-9]+)$/.test(v); });
@@ -10586,11 +10608,15 @@ Hard rules - these override everything above:
       <div class="doc-check">
         <input type="checkbox" id="chk-ies-pdf" value="ies-pdf" ${checked['ies-pdf'] === false ? '' : 'checked'}>
         <label for="chk-ies-pdf">Invoice PDF from IES <span style="color:var(--slate-soft);">(${hEsc(currentInvoice.invoiceNumber || ('#' + currentInvoice.id))}, fetched when you send)</span></label>
+        <span style="margin-left:auto;display:inline-flex;gap:4px;"><button type="button" class="btn-small" onclick="openIesPdf(${JSON.stringify(currentInvoice.id)})">Open</button></span>
       </div>` : '';
+    // Every attachment can be opened before it goes out.
+    const invId = currentInvoice.id;
     box.innerHTML = iesTick + (docs.length ? docs.map(d => `
       <div class="doc-check">
         <input type="checkbox" id="chk-${d.id}" value="${d.id}" ${checked[String(d.id)] === false ? '' : 'checked'}>
         <label for="chk-${d.id}">${hEsc(d.label || d.name)}${d.label && d.label !== d.name ? ' <span style="color:var(--slate-soft);">(' + hEsc(d.name) + ')</span>' : ''}${d.source === 'ies' ? ' <span style="color:var(--slate-soft);">(attached in IES)</span>' : ''}</label>
+        <span style="margin-left:auto;display:inline-flex;gap:4px;">${d.source === 'ies' ? '' : '<button type="button" class="btn-small" onclick="previewDocument(' + JSON.stringify(String(d.id)) + ', ' + JSON.stringify(invId) + ')">Preview</button>'}<button type="button" class="btn-small" onclick="downloadDoc(${JSON.stringify(String(d.id))}, ${JSON.stringify(invId)})">${d.remote ? 'Open' : 'Download'}</button></span>
       </div>
     `).join('') : '<div class="hint" style="margin:0 0 4px;">No ' + (iesTick ? 'other ' : '') + 'documents on this account yet. Upload one to send it with this message.</div>');
   }
