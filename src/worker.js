@@ -304,14 +304,30 @@ function requiresOwnSender(t) {
 function creditInEmails(t) {
   return tenantSettingsOf(t).creditInEmails === true;
 }
+// Each teammate's own choice (cadence_settings.credit_in_emails) wins over
+// the company default: every user, employee or admin, has the switch.
+function creditInEmailsFor(settings, t) {
+  if (settings && typeof settings.credit_in_emails === 'boolean') return settings.credit_in_emails;
+  return creditInEmails(t);
+}
 // POST /api/company/settings { creditInEmails } - the few company-wide
 // preferences a company admin sets from the dashboard.
 async function handleCompanySettingsSave(request, env) {
   const user = await getSessionUser(request, env);
   if (!user) return json({ ok: false }, 401);
-  if (user.role !== 'admin') return json({ ok: false, error: 'Only an admin can change company settings.' }, 403);
   let body;
   try { body = await request.json(); } catch (e) { return json({ ok: false, error: 'Invalid request body' }, 400); }
+  // Mention unapplied credit: a per-user switch that every role has. It is
+  // saved on the user's own cadence settings; an admin's choice also becomes
+  // the company default that new teammates start from.
+  if (typeof body.creditInEmails === 'boolean') {
+    const existing = await pgSelectOne(env, 'cadence_settings', 'tenant_id=' + pgEq(user.tenant_id) + '&user_id=' + pgEq(user.id) + '&select=id');
+    if (existing) await pgUpdate(env, 'cadence_settings', 'id=' + pgEq(existing.id), { credit_in_emails: body.creditInEmails });
+    else await pgInsert(env, 'cadence_settings', Object.assign({}, CADENCE_DEFAULTS, { tenant_id: user.tenant_id, user_id: user.id, credit_in_emails: body.creditInEmails }));
+    try { await logUserActivity(env, user, null, 'settings', 'Mention unapplied credit in my emails: ' + (body.creditInEmails ? 'on' : 'off') + '.'); } catch (e) {}
+    if (user.role !== 'admin') return json({ ok: true, creditInEmails: body.creditInEmails });
+  }
+  if (user.role !== 'admin') return json({ ok: false, error: 'Only an admin can change company settings.' }, 403);
   const current = await pgSelectOne(env, 'tenants', 'id=' + pgEq(user.tenant_id) + '&select=settings');
   const next = Object.assign({}, tenantSettingsOf(current || {}));
   let changed = false;
@@ -7502,7 +7518,7 @@ continue;
 }
 // The unapplied-credit sentence is off unless the company switched it on
 // (Automations -> Mention unapplied credit): it prompted questions from payers.
-const credit = creditInEmails(cadenceTenant) ? await customerUnappliedCredit(env, settings.tenant_id, regular.map(function (it) { return it.account; })) : 0;
+const credit = creditInEmailsFor(settings, cadenceTenant) ? await customerUnappliedCredit(env, settings.tenant_id, regular.map(function (it) { return it.account; })) : 0;
 const touchNo = statementsSoFar + 1;
 const subject = (touchNo >= 3 ? 'Reminder ' + touchNo + ': account statement - ' : 'Account statement - ') + group.name + ' (' + regular.length + ' open invoice' + (regular.length === 1 ? '' : 's') + ')';
 const html = cadenceStatementBody(group.name, regular, recipient, settings, ownerSig, now, { touchNo: touchNo, credit: credit, intervalDays: intervalDays, reply: replyLines });
@@ -13219,7 +13235,7 @@ async function handleMe(request, env) {
     demandTemplate: demandTemplateOf(user),
     demandMergeFields: DEMAND_MERGE_FIELDS,
     overdueDigestTo: (function () { const c = tenantSettingsOf(user).overdueDigest; return c && c.to ? (Array.isArray(c.to) ? c.to.join(', ') : String(c.to)) : null; })(),
-    creditInEmails: creditInEmails(user),
+    creditInEmails: await (async function () { try { const r = await pgSelectOne(env, 'cadence_settings', 'tenant_id=' + pgEq(user.tenant_id) + '&user_id=' + pgEq(user.id) + '&select=credit_in_emails'); return creditInEmailsFor(r, user); } catch (e) { return creditInEmails(user); } })(),
     cadenceIntervalDays: await (async function () { try { const r = await pgSelectOne(env, 'cadence_settings', 'tenant_id=' + pgEq(user.tenant_id) + '&user_id=' + pgEq(user.id) + '&select=interval_days'); return ownIntervalDays(r); } catch (e) { return 7; } })(),
     officesConfigured: !!user.tenant_offices,
     integrationMode: selfServeIntegrationMode(user),
