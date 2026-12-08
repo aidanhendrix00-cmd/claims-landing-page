@@ -8035,18 +8035,23 @@ Hard rules - these override everything above:
       : n + ' invoice' + (n === 1 ? '' : 's') + ', built when you send' + (ctx.savedId ? ' &middot; <span class="hist-link" onclick="stmtUseSaved(true)">use the saved statement</span>' : '');
     rows.push('<div class="doc-check"><input type="checkbox" id="stmt-chk-statement" value="statement" ' + (checked['statement'] === false ? '' : 'checked') + ' onchange="stmtStatementToggled()"><label for="stmt-chk-statement">Account Statement PDF <span style="color:var(--slate-soft);">(' + savedLine + ')</span></label>' +
       '<span style="margin-left:auto;display:inline-flex;gap:4px;">' + (ctx.statementId ? '<button type="button" class="btn-small" onclick="viewSavedStatement(' + JSON.stringify(String(ctx.statementId)) + ')">View</button>' : '<button type="button" class="btn-small" id="stmt-preview-btn" onclick="previewStatementDraftPdf()">Preview</button>') + '</span></div>');
-    // One box per open invoice: its IES PDF, ticked by default, with Open to
-    // read it first. Every ticked invoice goes as its own PDF (within the
-    // 20 MB email limit; any that do not fit are named in the email).
+    // One "all open invoice PDFs" box (ticked by default) that stands for every
+    // open invoice on the statement, one PDF each, within the 20 MB email limit;
+    // "Choose individually" opens the per-invoice list for a large account
+    // instead of showing a hundred rows up front.
     const iesInvs = ctx.invoices.filter(hasIesPdf).slice().sort(function(a, b){ return String(a.invoiceDate || a.invoicedAt || '').localeCompare(String(b.invoiceDate || b.invoicedAt || '')) || String(a.invoiceNumber || '').localeCompare(String(b.invoiceNumber || ''), undefined, { numeric: true }); });
     if(iesInvs.length){
-      rows.push('<div class="hint" style="margin:4px 0 2px;">Invoice PDFs from IES — one per open invoice on this statement (' + iesInvs.length + '):</div>');
-      iesInvs.forEach(function(inv){
+      const picked = iesInvs.filter(function(inv){ return checked['iespdf-' + String(inv.id)] !== false; }).length;
+      const allOn = picked === iesInvs.length;
+      rows.push('<div class="doc-check"><input type="checkbox" id="stmt-chk-ies-all" value="ies-all" ' + (picked ? 'checked' : '') + ' onchange="stmtIesAllToggled()"><label for="stmt-chk-ies-all">All open invoice PDFs from IES <span id="stmt-ies-count" style="color:var(--slate-soft);">(' + (allOn ? iesInvs.length : picked + ' of ' + iesInvs.length) + ' invoice' + (iesInvs.length === 1 ? '' : 's') + ', one PDF each, fetched when you send; any that would push the email past 20 MB are named in the email)</span></label>' +
+        '<span style="margin-left:auto;display:inline-flex;gap:4px;"><button type="button" class="btn-small" id="stmt-ies-toggle" onclick="stmtIesListToggle()">' + (ctx.iesListOpen ? 'Hide list' : 'Choose individually') + '</button></span></div>');
+      const items = iesInvs.map(function(inv){
         const key = 'iespdf-' + String(inv.id);
-        rows.push('<div class="doc-check"><input type="checkbox" id="stmt-chk-' + hEsc(key) + '" value="' + hEsc(key) + '" ' + (checked[key] === false ? '' : 'checked') + '>' +
-          '<label for="stmt-chk-' + hEsc(key) + '">Invoice ' + hEsc(inv.invoiceNumber || ('#' + inv.id)) + ' PDF <span style="color:var(--slate-soft);">&middot; ' + hMoney(balanceDue(inv)) + ' open' + (inv.invoiceDate ? ' &middot; ' + hEsc(fmtDate(inv.invoiceDate)) : '') + ' &middot; fetched from IES when you send</span></label>' +
-          '<span style="margin-left:auto;display:inline-flex;gap:4px;"><button type="button" class="btn-small" onclick="openIesPdf(' + JSON.stringify(inv.id) + ')">Open</button></span></div>');
+        return '<div class="doc-check"><input type="checkbox" id="stmt-chk-' + hEsc(key) + '" value="' + hEsc(key) + '" ' + (checked[key] === false ? '' : 'checked') + ' onchange="stmtIesItemToggled()">' +
+          '<label for="stmt-chk-' + hEsc(key) + '">Invoice ' + hEsc(inv.invoiceNumber || ('#' + inv.id)) + ' PDF <span style="color:var(--slate-soft);">&middot; ' + hMoney(balanceDue(inv)) + ' open' + (inv.invoiceDate ? ' &middot; ' + hEsc(fmtDate(inv.invoiceDate)) : '') + '</span></label>' +
+          '<span style="margin-left:auto;display:inline-flex;gap:4px;"><button type="button" class="btn-small" onclick="openIesPdf(' + JSON.stringify(inv.id) + ')">Open</button></span></div>';
       });
+      rows.push('<div id="stmt-ies-list" style="display:' + (ctx.iesListOpen ? 'block' : 'none') + ';margin:0 0 4px 22px;max-height:260px;overflow:auto;border-left:2px solid var(--line);padding-left:8px;">' + items.join('') + '</div>');
     }
     const docs = stmtAllDocs();
     docs.forEach(function(x){
@@ -8069,6 +8074,31 @@ Hard rules - these override everything above:
     return Array.from(box.querySelectorAll('input[type=checkbox]:checked')).map(function(c){ return c.value; }).filter(function(v){ return /^iespdf-/.test(v); }).map(function(v){ return v.slice(7); });
   }
   function stmtAttachIesTicked(){ return stmtIesPdfIds().length > 0; }
+  function stmtIesAllToggled(){
+    const all = document.getElementById('stmt-chk-ies-all'); if(!all) return;
+    all.indeterminate = false;
+    document.querySelectorAll('#stmt-ies-list input[type=checkbox]').forEach(function(c){ c.checked = all.checked; });
+    stmtIesCountRefresh();
+  }
+  function stmtIesItemToggled(){
+    const all = document.getElementById('stmt-chk-ies-all'); if(!all) return;
+    const boxes = Array.from(document.querySelectorAll('#stmt-ies-list input[type=checkbox]'));
+    const on = boxes.filter(function(c){ return c.checked; }).length;
+    all.checked = on > 0; all.indeterminate = on > 0 && on < boxes.length;
+    stmtIesCountRefresh();
+  }
+  function stmtIesCountRefresh(){
+    const el = document.getElementById('stmt-ies-count'); if(!el) return;
+    const boxes = Array.from(document.querySelectorAll('#stmt-ies-list input[type=checkbox]'));
+    const on = boxes.filter(function(c){ return c.checked; }).length; const n = boxes.length;
+    el.textContent = '(' + (on === n ? n : on + ' of ' + n) + ' invoice' + (n === 1 ? '' : 's') + ', one PDF each, fetched when you send; any that would push the email past 20 MB are named in the email)';
+  }
+  function stmtIesListToggle(){
+    const ctx = stmtDraftCtx; const list = document.getElementById('stmt-ies-list'); const btn = document.getElementById('stmt-ies-toggle'); if(!list) return;
+    const open = list.style.display === 'none';
+    list.style.display = open ? 'block' : 'none'; if(ctx) ctx.iesListOpen = open;
+    if(btn) btn.textContent = open ? 'Hide list' : 'Choose individually';
+  }
   // Switch between the saved statement and a freshly built PDF.
   function stmtUseSaved(on){
     const ctx = stmtDraftCtx; if(!ctx) return;
