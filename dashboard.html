@@ -7118,12 +7118,16 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     const money = function(n){ return '$' + Number(n || 0).toLocaleString(undefined,{minimumFractionDigits:2, maximumFractionDigits:2}); };
     return `\n- Unapplied payment / credit on this customer's account in our books: ${money(c)}. Mention it in one sentence: once it is applied the remaining balance would be ${money(Math.max(0, Number(openTotal || 0) - c))}, and ask them to reply if they want it applied to a specific invoice. (This note is for the email only; it is not on the PDF.)`;
   }
-  const CADENCE_PROFILE_LABELS = { '': 'Team cadence (weekly)', standard: 'Standard (weekly)', firm: 'Firm (every 3 days)', gentle: 'Gentle (every 2 weeks)', monthly: 'Monthly', custom: 'Custom (set days)\u2026', paused: 'Paused' };
-  function cadenceProfileText(inv){ const k = String((inv && inv.cadenceProfile) || ''); if (k === 'custom') { const n = Number(inv.cadenceDays); return 'Custom' + (n >= 1 ? ' (every ' + n + ' day' + (n === 1 ? '' : 's') + ')' : ''); } return CADENCE_PROFILE_LABELS[k] || 'Team cadence'; }
+  const CADENCE_PROFILE_LABELS = { '': 'My cadence', standard: 'Standard (weekly)', firm: 'Firm (every 3 days)', gentle: 'Gentle (every 2 weeks)', monthly: 'Monthly', custom: 'Custom (set days)\u2026', paused: 'Paused' };
+  // "My cadence" = the signed-in teammate's own interval from My Account ->
+  // Follow-up cadence; an account with no cadence of its own follows it.
+  function myCadenceDays(){ const n = Number(state.currentUser && state.currentUser.cadenceIntervalDays); return n >= 1 ? n : 7; }
+  function cadenceProfileLabel(k){ if (k === '' || !CADENCE_PROFILE_LABELS[k]) { const n = myCadenceDays(); return 'My cadence (every ' + n + ' day' + (n === 1 ? '' : 's') + ')'; } return CADENCE_PROFILE_LABELS[k]; }
+  function cadenceProfileText(inv){ const k = String((inv && inv.cadenceProfile) || ''); if (k === 'custom') { const n = Number(inv.cadenceDays); return 'Custom' + (n >= 1 ? ' (every ' + n + ' day' + (n === 1 ? '' : 's') + ')' : ''); } return cadenceProfileLabel(k); }
   function cadenceProfileSelect(inv, scope){
     const cur = String(inv.cadenceProfile || '');
     const sc = JSON.stringify(scope || 'invoice'); const id = JSON.stringify(inv.id);
-    const opts = Object.keys(CADENCE_PROFILE_LABELS).map(function(k){ return '<option value="' + k + '"' + (k === cur ? ' selected' : '') + '>' + CADENCE_PROFILE_LABELS[k] + '</option>'; }).join('');
+    const opts = Object.keys(CADENCE_PROFILE_LABELS).map(function(k){ return '<option value="' + k + '"' + (k === cur ? ' selected' : '') + '>' + cadenceProfileLabel(k) + '</option>'; }).join('');
     const days = Number(inv.cadenceDays) >= 1 ? Number(inv.cadenceDays) : '';
     // Custom: a number box for the interval sits next to the select.
     const custom = cur === 'custom' ? cadenceCustomBox(id, sc, days) : '';
@@ -7663,7 +7667,7 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
         '<div style="font-size:11px;color:var(--slate-soft);margin-top:4px;">First outreach is each invoice on its own (IES PDF attached) to the invoice contact; every follow-up is the account statement to this address.' + (se ? '' : ' Empty: statements go to the invoice contact.') + '</div></div>' +
         '<div style="min-width:200px;"><div class="l" style="font-size:10px;letter-spacing:1px;text-transform:uppercase;color:var(--slate-soft);margin-bottom:4px;">Cadence · whole account</div>' +
         cadenceProfileSelect(Object.assign({}, first, { cadenceProfile: mixed ? '' : pk[0], cadenceDays: first.cadenceDays }), 'account') +
-        '<div style="font-size:11px;color:var(--slate-soft);margin-top:4px;">' + (mixed ? 'Invoices on this account use different cadences; picking one here applies it to all ' + g.invoices.length + '.' : 'Applies to all ' + g.invoices.length + ' invoice' + (g.invoices.length === 1 ? '' : 's') + ' on this account.') + '</div></div>' +
+        '<div style="font-size:11px;color:var(--slate-soft);margin-top:4px;">' + (mixed ? 'Invoices on this account use different cadences; picking one here applies it to all ' + g.invoices.length + '.' : 'Applies to all ' + g.invoices.length + ' invoice' + (g.invoices.length === 1 ? '' : 's') + ' on this account.') + ' An individual cadence here overrides your own My cadence (set in My Account) for this customer only.</div></div>' +
         '</div>';
     })();
     (function(){
