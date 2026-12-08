@@ -2017,7 +2017,11 @@
   /* Editable tiles look exactly like the others until you click them. */
   .hist-kv.editable{cursor:pointer;position:relative;transition:border-color .12s ease,box-shadow .12s ease;}
   .hist-kv.editable:hover{border-color:var(--slate-soft);box-shadow:0 0 0 2px rgba(23,23,23,.06);}
-  .hist-kv.editable:hover::after{content:'\270E edit';position:absolute;top:7px;right:10px;font-family:var(--font-mono);font-size:9.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--slate-soft);}
+  .hist-kv.editable::after{content:'\270E edit';position:absolute;top:7px;right:10px;font-family:var(--font-mono);font-size:9.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--slate-soft);opacity:.55;}
+  .hist-kv.editable:hover::after{opacity:1;}
+  .hist-kv.editing::after{content:none;}
+  .hist-kv .inline-edit{width:100%;font-size:12.5px;padding:5px 7px;border:1px solid var(--line);border-radius:6px;background:#fff;font-family:inherit;color:inherit;}
+  .hist-kv textarea.inline-edit{min-height:56px;resize:vertical;}
   .hist-kv.editing{cursor:default;border-color:var(--ink);}
   .hist-kv.editing::after{content:none;}
   .hist-edit{display:flex;flex-direction:column;gap:6px;margin-top:5px;}
@@ -8388,6 +8392,11 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
     document.getElementById('detail-escalate-btn').textContent = inv.escalated ? 'Un-escalate' : 'Escalate';
     document.getElementById('detail-escalate-btn').onclick = inv.escalated ? () => { unescalateInvoice(id); closeDetail(); } : () => escalateFromDetail();
     document.getElementById('detail-payment-btn').style.display = (inv.jobStatus === 'paid' || !canRecordPayments()) ? 'none' : 'inline-block';
+    renderDetailTracker(inv);
+    document.getElementById('overlay-detail').classList.add('open');
+  }
+  function renderDetailTracker(invArg){
+    const inv = invArg || findInv(currentDetailId); if(!inv) return;
     const trackerBox = document.getElementById('detail-tracker');
     if (trackerBox) {
       trackerBox.style.display = TENANT_DEPTS_CUSTOM ? '' : 'none';
@@ -8398,15 +8407,17 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
           kv('Invoice age', agingDays(inv) + ' days') +
           kv('Last contact', inv.lastContact ? fmtDate(inv.lastContact) + fromAccountsBadge(inv) : 'None yet', !inv.lastContact) +
           kv('Last follow-up', inv.lastFollowUpAt ? (fmtDate(followUpDay(inv.lastFollowUpAt)) + fromAccountsBadge(inv) + (inv.lastFollowUpBy ? '<div style="font-weight:400;font-size:12px;">by ' + hEsc(fromAccountsName(inv.lastFollowUpBy)) + '</div>' : '')) : 'None yet', !inv.lastFollowUpAt) +
-          kv('Projected collection', inv.projectedPaymentDate ? fmtDate(inv.projectedPaymentDate) : 'Not set', !inv.projectedPaymentDate) +
-          kv('Payment type', hEsc(PAYMENT_TYPE_LABELS[inv.paymentType] || PAYMENT_METHOD_LABELS[inv.paymentType] || inv.paymentType || 'Not set'), !inv.paymentType) +
-          kv('Notes', inv.note ? hEsc(inv.note).replace(/\n/g, '<br>') : 'None', !inv.note) +
+          // Editable right here (same setters as Account History).
+          kv('Projected collection', '<input type="date" class="inline-edit" value="' + hEsc(inv.projectedPaymentDate ? String(inv.projectedPaymentDate).slice(0, 10) : '') + '" onchange="setProjectedDate(' + JSON.stringify(inv.id) + ', this.value); renderDetailTracker()">', false) +
+          kv('Payment type', '<select class="inline-edit" onchange="setPaymentType(' + JSON.stringify(inv.id) + ', this.value); renderDetailTracker()">' + HIST_EDIT_SPECS.paymentType.options.map(function(o){ return '<option value="' + hEsc(o[0]) + '"' + (String(o[0]) === String(inv.paymentType || '') ? ' selected' : '') + '>' + hEsc(o[1]) + '</option>'; }).join('') + '</select>', false) +
+          kv('Notes', '<textarea class="inline-edit" placeholder="Notes\u2026" onchange="setTrackerText(' + JSON.stringify(inv.id) + ', \'note\', this.value); renderDetailTracker()">' + hEsc(inv.note || '') + '</textarea>', false) +
           kv('Note time', noteStamp(inv) ? noteStampHTML(inv) : 'No note on file', !noteStamp(inv));
-        document.getElementById('detail-contact-info').value = inv.contactInfo || '';
-        document.getElementById('detail-response-summary').value = inv.responseSummary || '';
+        if (invArg) {
+          document.getElementById('detail-contact-info').value = inv.contactInfo || '';
+          document.getElementById('detail-response-summary').value = inv.responseSummary || '';
+        }
       }
     }
-    document.getElementById('overlay-detail').classList.add('open');
   }
   function closeDetail(){ document.getElementById('overlay-detail').classList.remove('open'); currentDetailId = null; renderAll(); }
 
