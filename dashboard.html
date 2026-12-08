@@ -7088,27 +7088,36 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     return Math.round(t * 100) / 100;
   }
   // The unapplied-credit sentence is left out of drafts unless the sender
-  // ticks "Mention unapplied credit" on the draft (its default follows the
-  // company setting on Automations, off unless an admin switched it on):
-  // payers kept asking about it.
+  // ticks "Mention Unapplied Credit in My Emails" on the draft. The box is on
+  // every draft screen (invoice follow-up, demand letter, NOIL and the account
+  // statement); its default follows the sender's own switch on Automations,
+  // and it is greyed out when the customer has no credit on this file, since
+  // there is nothing to mention. Payers kept asking about it.
   function creditDefaultOn(){ return !!(state.currentUser && state.currentUser.creditInEmails); }
   function creditMentionWanted(scope){
     const el = document.getElementById(scope === 'statement' ? 'stmt-credit-chk' : 'draft-credit-chk');
     const row = document.getElementById(scope === 'statement' ? 'stmt-credit-row' : 'draft-credit-row');
-    if (el && row && row.style.display !== 'none') return !!el.checked;
+    if (el && row && row.style.display !== 'none') return !el.disabled && !!el.checked;
     return creditDefaultOn();
   }
-  // Shows the box only when the customer actually has credit on this file.
   function renderCreditChoice(scope, inv){
     const row = document.getElementById(scope === 'statement' ? 'stmt-credit-row' : 'draft-credit-row');
     const el = document.getElementById(scope === 'statement' ? 'stmt-credit-chk' : 'draft-credit-chk');
     const lbl = document.getElementById(scope === 'statement' ? 'stmt-credit-label' : 'draft-credit-label');
     if (!row || !el || !lbl) return;
     const c = inv ? customerCreditTotal(inv) : 0;
-    if (!(c > 0.005)) { row.style.display = 'none'; return; }
-    el.checked = creditDefaultOn();
-    lbl.innerHTML = 'Mention the unapplied credit on this customer\'s account <span style="color:var(--slate-soft);">(' + hMoney(c) + ' on file in our books; off by default)</span>';
+    const def = creditDefaultOn();
+    if (c > 0.005) {
+      el.disabled = false; el.checked = def;
+      lbl.innerHTML = 'Mention Unapplied Credit in My Emails <span style="color:var(--slate-soft);">(' + hMoney(c) + ' unapplied on this customer\'s account in our books; ' + (def ? 'on by default from your Automations setting' : 'off unless ticked here or switched on under Automations') + ')</span>';
+      lbl.title = 'Adds one sentence to the email with the credit and the balance that would remain once it is applied. The PDF is unchanged.';
+    } else {
+      el.disabled = true; el.checked = false;
+      lbl.innerHTML = 'Mention Unapplied Credit in My Emails <span style="color:var(--slate-soft);">(this customer has no unapplied credit on this file right now, so there is nothing to mention)</span>';
+      lbl.title = 'Becomes available as soon as an unapplied payment or credit memo shows on this customer\'s account.';
+    }
     row.style.display = '';
+    row.style.opacity = c > 0.005 ? '' : '0.6';
   }
   function creditChoiceChanged(scope){ showToast(creditMentionWanted(scope) ? 'The credit will be mentioned when you regenerate the draft.' : 'The credit stays out of the draft.'); }
   function creditPromptLine(inv, openTotal, scope){
