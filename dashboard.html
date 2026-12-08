@@ -3044,7 +3044,7 @@ qbInit();
     applyFileList(data);
     try { rebuildOfficeUI(); } catch (e) {}
     showSenderBanner(false);
-    state.currentUser = { email: data.email, role: data.role, office: data.office || null, fullName: data.fullName || null, companyName: data.companyName || null, demandTemplate: data.demandTemplate || null, creditInEmails: data.creditInEmails === true };
+    state.currentUser = { email: data.email, role: data.role, office: data.office || null, fullName: data.fullName || null, companyName: data.companyName || null, demandTemplate: data.demandTemplate || null, creditInEmails: data.creditInEmails === true, cadenceIntervalDays: Number(data.cadenceIntervalDays) >= 1 ? Number(data.cadenceIntervalDays) : null };
     // Demo-only controls: the time simulator and the local cadence trigger.
     document.querySelectorAll('.sim-clock, [data-demo-only]').forEach(function(el){ el.style.display = 'none'; });
     document.querySelectorAll('[data-real-only]').forEach(function(el){ el.style.display = ''; });
