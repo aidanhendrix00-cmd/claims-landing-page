@@ -6121,6 +6121,58 @@ out.credentials = /invalid_grant|invalid authorization code|status=400/i.test(ms
 return json(out);
 }
 
+// GET /api/quickbooks/custom-fields-probe?tenant=N - read-only. Asks Intuit's
+// Custom Fields (GraphQL) API, with each connection's existing token, for the
+// company's custom-field definitions. Tells us whether the token already
+// carries enough scope to see QuickBooks Advanced fields such as IES's
+// "Upload Status" (an insufficient-scope error means a reconnect with the
+// app-foundations.custom-field-definitions.read scope is required). It also
+// re-reads one open invoice through the REST API at a recent minor version
+// to see whether Advanced fields come back there. Platform admin only; the
+// token never leaves the worker.
+async function handleQuickBooksCustomFieldsProbe(request, env) {
+const user = await getSessionUser(request, env);
+if (!user || user.role !== 'admin') return json({ ok: false }, 403);
+const url = new URL(request.url);
+const tenantParam = parseInt(url.searchParams.get('tenant'), 10);
+const tenantId = (user.tenant_slug === 'base' && tenantParam) ? tenantParam : user.tenant_id;
+const conns = await qboLoadConns(env, 'tenant_id=' + pgEq(tenantId));
+const out = { ok: true, tenantId: tenantId, connections: [] };
+for (const conn of conns) {
+const r = { id: conn.id, company: (conn.cfg && (conn.cfg.companyName || conn.cfg.realmId)) || String(conn.id), status: conn.status };
+if (conn.status !== 'connected') { r.error = 'not connected'; out.connections.push(r); continue; }
+try {
+const token = await qboAccessToken(env, conn);
+const gq = await fetch('https://qb.api.intuit.com/graphql', { method: 'POST', headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json', 'Accept': 'application/json' },
+body: JSON.stringify({ query: '{ appFoundationsCustomFieldDefinitions { edges { node { id legacyIDV2 label active associations { associatedEntity active } dataType dropDownOptions { id value active } } } } }' }) });
+const txt = await gq.text();
+r.graphqlStatus = gq.status;
+let parsed = null; try { parsed = JSON.parse(txt); } catch (e) { parsed = null; }
+if (parsed && parsed.data && parsed.data.appFoundationsCustomFieldDefinitions) {
+const edges = parsed.data.appFoundationsCustomFieldDefinitions.edges || [];
+r.definitions = edges.map(function (e) { const n = e.node || {}; return { id: n.id, legacyIDV2: n.legacyIDV2, label: n.label, active: n.active, dataType: n.dataType, options: (n.dropDownOptions || []).map(function (o) { return o.value; }), entities: (n.associations || []).map(function (a) { return a.associatedEntity; }) }; });
+} else {
+r.graphqlBody = txt.slice(0, 600);
+if (parsed && parsed.errors) r.graphqlErrors = parsed.errors.map(function (e) { return (e.message || '') + (e.extensions ? ' ' + JSON.stringify(e.extensions).slice(0, 200) : ''); }).slice(0, 3);
+}
+} catch (e) { r.graphqlError = String(e && e.message || e).slice(0, 300); }
+// Three open invoices through REST at the current minor version: which
+// custom fields come back there, with their DefinitionIds?
+try {
+const token = await qboAccessToken(env, conn);
+for (const mv of [QBO_MINOR_VERSION]) {
+const q = qboApiBase(env) + '/v3/company/' + encodeURIComponent(conn.cfg.realmId) + '/query?query=' + encodeURIComponent("select * from Invoice where Balance > '0' maxresults 3") + '&minorversion=' + mv;
+const res = await fetch(q, { headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' } });
+const body = await res.json().catch(function () { return {}; });
+const invs = (body.QueryResponse && body.QueryResponse.Invoice) || [];
+r['restMinor' + mv] = { status: res.status, invoices: invs.map(function (inv) { return { doc: inv.DocNumber, customFields: (inv.CustomField || []).map(function (f) { return { DefinitionId: f.DefinitionId, Name: f.Name, Type: f.Type, value: f.StringValue == null ? null : String(f.StringValue).slice(0, 40) }; }) }; }) };
+}
+} catch (e) { r.restError = String(e && e.message || e).slice(0, 300); }
+out.connections.push(r);
+}
+return json(out);
+}
+
 // GET /api/quickbooks/line-audit - read-only. For each of the company's
 // QuickBooks connections, how many open invoices carry usable line data
 // (a real Product/Service name, a description, a service date), so we know
@@ -13570,6 +13622,7 @@ if (url.pathname === '/api/quickbooks/department' && request.method === 'POST') 
 if (url.pathname === '/api/quickbooks/diagnose' && request.method === 'GET') { return handleQuickBooksDiagnose(request, env); }
 if (url.pathname === '/api/quickbooks/tieout' && request.method === 'POST') { return handleQuickBooksTieout(request, env); }
 if (url.pathname === '/api/quickbooks/line-audit' && request.method === 'GET') { return handleQuickBooksLineAudit(request, env); }
+if (url.pathname === '/api/quickbooks/custom-fields-probe' && request.method === 'GET') { return handleQuickBooksCustomFieldsProbe(request, env); }
 if (url.pathname === '/api/accounts/unapplied' && request.method === 'GET') { return handleAccountsUnapplied(request, env); }
 if (url.pathname === '/api/accounts/invoice-pdf' && request.method === 'GET') { return handleInvoicePdf(request, env); }
 if (url.pathname === '/api/quickbooks/sandbox-cleanup' && request.method === 'POST') { return handleQuickBooksSandboxCleanup(request, env); }
