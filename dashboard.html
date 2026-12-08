@@ -930,6 +930,7 @@
       <button class="nav-item" data-view="report"><span class="left"><span class="ic">R</span> Aging Report</span></button>
       <button class="nav-item" data-view="invoicedmtd"><span class="left"><span class="ic">M</span> Invoiced MTD</span><span class="count" id="nav-count-mtd"></span></button>
       <button class="nav-item" data-view="baddebt" data-feat="claimsOps" data-manager-only="1" style="display:none;"><span class="left"><span class="ic">B</span> Bad Debt</span><span class="count" id="nav-count-baddebt"></span></button>
+      <button class="nav-item" data-view="legal" data-feat="claimsOps" style="display:none;"><span class="left"><span class="ic">L</span> Sent to Legal</span><span class="count" id="nav-count-legal"></span></button>
       <button class="nav-item" data-view="credits" data-feat="claimsOps" style="display:none;"><span class="left"><span class="ic">U</span> Unapplied Payments &amp; Credit Memos</span><span class="count" id="nav-count-credits"></span></button>
       <button class="nav-item" data-view="collectedmtd"><span class="left"><span class="ic">$</span> Collected This Month</span><span class="count" id="nav-count-collected"></span></button>
       <button class="nav-item" data-view="collected"><span class="left"><span class="ic">C</span> Collected</span><span class="count" id="nav-count-collectedall"></span></button>
@@ -1215,6 +1216,15 @@
       <div class="mtd-filters" data-scope-panel="baddebt"></div>
       <div class="collected-filter"><input class="search" style="width:240px;" id="baddebt-search" placeholder="Search customer or invoice" oninput="renderBadDebt()"><select class="sort" id="baddebt-sort" onchange="renderBadDebt()"><option value="date-desc">Sort: Written off (newest)</option><option value="date-asc">Sort: Written off (oldest)</option><option value="amount-desc">Sort: Amount (high-low)</option><option value="name-asc">Sort: Customer (A-Z)</option></select></div>
       <div id="baddebt-list"></div>
+    </section>
+
+    <!-- ===================== SENT TO LEGAL VIEW (Revolve) ===================== -->
+    <section class="view" id="view-legal">
+      <div class="topbar"><div><h1>Sent to Legal</h1><p>Every account marked <b>Sent to Legal, DO NOT CONTACT</b>. Nothing on this list gets an automated cadence, follow-up or manual send from clAIms; the mark is cleared from the account if legal returns it.</p></div></div>
+      <div class="kpis" id="legal-kpis"></div>
+      <div class="mtd-filters" data-scope-panel="legal"></div>
+      <div class="collected-filter"><input class="search" style="width:240px;" id="legal-search" placeholder="Search customer or invoice" oninput="renderLegal()"><select class="sort" id="legal-sort" onchange="renderLegal()"><option value="marked-desc">Sort: Marked (newest)</option><option value="marked-asc">Sort: Marked (oldest)</option><option value="amount-desc">Sort: Balance (high-low)</option><option value="age-desc">Sort: Days outstanding</option><option value="name-asc">Sort: Customer (A-Z)</option></select><select class="sort" id="legal-show" onchange="renderLegal()"><option value="open">Show: Open balances</option><option value="all">Show: Including paid</option></select></div>
+      <div id="legal-list"></div>
     </section>
 
     <!-- ===================== UNAPPLIED CREDITS VIEW (Revolve) ===================== -->
@@ -4125,6 +4135,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
     report: ['renderReport'],
     invoicedmtd: ['renderInvoicedMTD'],
     baddebt: ['renderBadDebt'],
+    legal: ['renderLegal'],
     collectedmtd: ['renderCollectedMTD'],
     collected: ['renderCollectedAll'],
     sent: ['renderSent'],
@@ -4203,7 +4214,7 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
     n = Math.floor(Number(n)); if (isNaN(n)) return;
     setPage(key, n - st.page);
   }
-  const PAGE_VIEW = { queue: 'queue', sheet: 'sheet', accounts: 'accounts', sent: 'sent', responses: 'responses', escalations: 'escalations', collected: 'collected', collectedmtd: 'collectedmtd', report: 'report', mtdlist: 'invoicedmtd', baddebt: 'baddebt' };
+  const PAGE_VIEW = { queue: 'queue', sheet: 'sheet', accounts: 'accounts', sent: 'sent', responses: 'responses', escalations: 'escalations', collected: 'collected', collectedmtd: 'collectedmtd', report: 'report', mtdlist: 'invoicedmtd', baddebt: 'baddebt', legal: 'legal' };
   function setPage(key, delta){
     const st = __pageState[key]; if (!st) return;
     st.page = Math.max(0, st.page + delta);
@@ -4375,6 +4386,19 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
       ];
     } else if (name === 'credits') {
       items = creditsKpiItems();
+    } else if (name === 'legal') {
+      const all = visibleInvoices().filter(isDoNotContact);
+      const openRows = all.filter(function(i){ return i.jobStatus !== 'paid'; });
+      const bal = openRows.reduce(function(a, i){ return a + balanceDue(i); }, 0);
+      const custs = {}; openRows.forEach(function(i){ custs[acctKey(i.customerName || i.name)] = 1; });
+      const month = all.filter(function(i){ return inMonth(i.doNotContactAt); });
+      const avgAge = openRows.length ? Math.round(openRows.reduce(function(a, i){ return a + agingDays(i); }, 0) / openRows.length) : 0;
+      items = [
+        { label: 'Sent to Legal', value: openRows.length.toLocaleString(), sub: Object.keys(custs).length + ' account' + (Object.keys(custs).length === 1 ? '' : 's') + (all.length > openRows.length ? ' · ' + (all.length - openRows.length) + ' since paid' : '') },
+        { label: 'Balance with legal', value: money2(bal), sub: 'open invoices on this list' },
+        { label: 'Marked — ' + monthLabel(), value: month.length.toLocaleString(), sub: 'invoices marked this month' },
+        { label: 'Average age', value: avgAge + 'd', sub: 'days outstanding on the open invoices' }
+      ];
     }
     el.innerHTML = kpiHTML(items);
     el.style.display = items.length ? '' : 'none';
@@ -6361,6 +6385,40 @@ function todoRowHTML(item, num, priority){
           '<td class="amt">' + (left > 0.005 ? '$' + left.toLocaleString(undefined,{minimumFractionDigits:2}) : '<span style="color:var(--slate-soft);">—</span>') + '</td></tr>';
       }).join('') +
       '<tr class="total"><td colspan="' + (showCity ? 8 : 7) + '">' + rows.length + ' invoice' + (rows.length === 1 ? '' : 's') + '</td><td class="amt">$' + total.toLocaleString(undefined,{minimumFractionDigits:2}) + '</td><td></td></tr></tbody></table>' + pagerHTML(pg, 'invoices');
+  }
+  // Sent to Legal tab: every invoice flagged "Sent to Legal, DO NOT CONTACT",
+  // with who marked it and when. Open balances by default; paid ones on
+  // request so the history of what went to legal is still there.
+  function renderLegal(){
+    const listEl = document.getElementById('legal-list'); if(!listEl) return;
+    const q = String((document.getElementById('legal-search') || {}).value || '').trim().toLowerCase();
+    const sort = String((document.getElementById('legal-sort') || {}).value || 'marked-desc');
+    const show = String((document.getElementById('legal-show') || {}).value || 'open');
+    let rows = state.invoices.filter(function(inv){ return isDoNotContact(inv) && passesFilters(inv) && (show === 'all' || inv.jobStatus !== 'paid'); });
+    if(q) rows = rows.filter(function(inv){ return (String(inv.name || '') + ' ' + String(inv.invoiceNumber || '') + ' ' + String(inv.doNotContactBy || '')).toLowerCase().indexOf(q) !== -1; });
+    rows.sort(function(a, b){
+      if(sort === 'amount-desc') return balanceDue(b) - balanceDue(a);
+      if(sort === 'age-desc') return agingDays(b) - agingDays(a);
+      if(sort === 'name-asc') return String(a.name).localeCompare(String(b.name)) || String(a.invoiceNumber || '').localeCompare(String(b.invoiceNumber || ''));
+      const da = String(a.doNotContactAt || ''), db = String(b.doNotContactAt || '');
+      return sort === 'marked-asc' ? da.localeCompare(db) : db.localeCompare(da);
+    });
+    const total = rows.reduce(function(s2, inv){ return s2 + balanceDue(inv); }, 0);
+    const nav = document.getElementById('nav-count-legal'); if(nav) nav.textContent = state.invoices.filter(function(i){ return isDoNotContact(i) && i.jobStatus !== 'paid'; }).length || '';
+    if(!rows.length){ listEl.innerHTML = '<div class="empty">No accounts are marked Sent to Legal' + (q ? ' matching "' + hEsc(q) + '"' : '') + (show === 'open' ? ' with an open balance' : '') + '.</div>'; return; }
+    const pg = pageOf('legal', rows, [q, sort, show, state.deptFilter, state.officeFilter].join('|'));
+    const showCity = !bizCharts();
+    listEl.innerHTML = pagerHTML(pg, 'invoices', 'top') + '<table class="log bd-table"><thead><tr><th>Customer</th><th>Invoice #</th>' + (bizHidden() ? '' : '<th>Business</th>') + (showCity ? '<th>' + hEsc(bizHidden() ? 'IES file' : 'City') + '</th>' : '') + '<th>Invoice date</th><th>Days</th><th>Marked</th><th>Marked by</th><th>Last contact</th><th class="amt">Balance due</th></tr></thead><tbody>' +
+      pg.rows.map(function(inv){
+        const bal = balanceDue(inv);
+        return '<tr' + (inv.jobStatus === 'paid' ? ' style="opacity:.7;"' : '') + '><td><b>' + acctLink(inv.id, inv.name) + '</b>' + (inv.claimNumber ? '<div class="acct-sub">' + hEsc(inv.claimNumber) + '</div>' : '') + '</td>' +
+          '<td style="font-family:var(--font-mono);font-size:11.5px;">' + hEsc(inv.invoiceNumber || ('#' + inv.id)) + '</td>' + (bizHidden() ? '' : '<td>' + hEsc(deptLabel(inv)) + '</td>') + (showCity ? '<td>' + hEsc(bizHidden() ? fileLabel(inv.officeLocation) : (OFFICE_LABELS[inv.officeLocation] || inv.officeLocation || '')) + '</td>' : '') +
+          '<td>' + (inv.invoiceDate ? fmtDate(inv.invoiceDate) : '\u2014') + '</td><td>' + agingDays(inv) + 'd</td>' +
+          '<td>' + (inv.doNotContactAt ? fmtDate(inv.doNotContactAt) : '\u2014') + '</td><td>' + hEsc(inv.doNotContactBy || '\u2014') + '</td>' +
+          '<td>' + (inv.lastContact ? fmtDate(inv.lastContact) : '<span style="color:var(--slate-soft);">\u2014</span>') + '</td>' +
+          '<td class="amt">' + (inv.jobStatus === 'paid' ? '<span style="color:var(--slate-soft);">paid</span>' : '<b>' + money2(bal) + '</b>') + '</td></tr>';
+      }).join('') +
+      '<tr class="total"><td colspan="' + ((bizHidden() ? 0 : 1) + (showCity ? 1 : 0) + 7) + '">' + rows.length + ' invoice' + (rows.length === 1 ? '' : 's') + '</td><td class="amt">' + money2(total) + '</td></tr></tbody></table>' + pagerHTML(pg, 'invoices', 'bottom');
   }
   function renderCollectedMTD(){
     const { start, end } = monthRange();
