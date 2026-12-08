@@ -1586,6 +1586,7 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   '<div class="acct-card-sub">Choose which days after Day 1 your automated follow-ups go out. Turn any day off to create a quiet period.</div> ' +
   '<div class="freq-day-grid" id="freqDayGrid"></div> ' +
   '<div class="freq-legend"><span><span class="dot on"></span>Follow-up scheduled</span><span><span class="dot off"></span>Automation off</span></div> ' +
+  '<div class="freq-inline-field" style="margin-top:12px;"><label for="intervalDays">My cadence &mdash; repeat account follow-ups every</label><input type="number" id="intervalDays" min="1" max="365"><span style="font-size:12.5px;color:#615D53;">days, on every account that has no cadence of its own (an account\'s own setting on the Accounts tab overrides this)</span></div> ' +
   '</div> ' +
   ' ' +
   '<div class="acct-card" id="noilCard"> ' +
@@ -1977,9 +1978,10 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   '    freqSet("quietStart",function(el){ el.value=f.quietStart||""; }); ' +
   '    freqSet("quietEnd",function(el){ el.value=f.quietEnd||""; }); ' +
   '    freqSet("maxPerWeek",function(el){ el.value=f.maxPerWeek||2; }); ' +
+  '    freqSet("intervalDays",function(el){ el.value=f.intervalDays||7; }); ' +
   '    freqSet("timeZone",function(el){ el.value=f.timeZone||"America/Chicago"; if(el.value!==(f.timeZone||"America/Chicago")){ var o=document.createElement("option"); o.value=f.timeZone; o.textContent=f.timeZone; el.appendChild(o); el.value=f.timeZone; } }); ' +
   '    renderIdentity(); ' +
-  '    ["noilEnabled","noilDay","demandEnabled","demandDay","quietStart","quietEnd","maxPerWeek","timeZone"].forEach(function(id){ ' +
+  '    ["noilEnabled","noilDay","demandEnabled","demandDay","quietStart","quietEnd","maxPerWeek","intervalDays","timeZone"].forEach(function(id){ ' +
   '      freqSet(id,function(el){ el.disabled=!canEdit; }); ' +
   '    }); ' +
   '    freqSet("cadenceEnabled",function(el){ el.disabled=false; }); freqSet("requireReview",function(el){ el.disabled=!isAdminHere; }); ' +
@@ -2003,6 +2005,7 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   '          quietStart:document.getElementById("quietStart").value||null, ' +
   '          quietEnd:document.getElementById("quietEnd").value||null, ' +
   '          maxPerWeek:parseInt(document.getElementById("maxPerWeek").value,10)||2, ' +
+  '          intervalDays:Math.min(365,Math.max(1,parseInt(document.getElementById("intervalDays").value,10)||7)), ' +
   '          timeZone:document.getElementById("timeZone").value, ' +
   '          senderName:document.getElementById("senderName").value, ' +
   '          senderTitle:document.getElementById("senderTitle").value, ' +
@@ -2118,7 +2121,7 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   '      enabled:!!row.enabled, requireReview:row.require_review!==false, ' +
   '      days:(Array.isArray(row.contact_days)?row.contact_days:[1,3,5,7,10,15,25]).map(function(d){return parseInt(d,10);}).filter(function(d){return d>=1&&d<=30;}), ' +
   '      noilDay:row.noil_day||null, demandDay:row.demand_letter_day||null, ' +
-  '      quietStart:row.quiet_start||"", quietEnd:row.quiet_end||"", maxPerWeek:row.max_per_week||2, ' +
+  '      quietStart:row.quiet_start||"", quietEnd:row.quiet_end||"", maxPerWeek:row.max_per_week||2, intervalDays:row.interval_days||7, ' +
   '      timeZone:row.time_zone||"America/Chicago", senderName:row.sender_name||"", senderTitle:row.sender_title||"", senderPhone:row.sender_phone||"", replyTo:row.reply_to||"", ' +
   '      signatureImage:!!row.signature_image_path, signatureToken:row.signature_token||"", sigW:Number(row.signature_image_w||0), sigH:Number(row.signature_image_h||0), sigVersion:(state.freq&&state.freq.sigVersion)||"" ' +
   '    }; ' +
@@ -6737,7 +6740,7 @@ const what = [];
 if ('statement_email' in patch) what.push(patch.statement_email ? 'statement email set to ' + patch.statement_email : 'statement email cleared');
 if ('contact' in patch || 'contact_email' in patch) { const gc = [patch.contact, patch.contact_email].filter(Boolean).join(' '); what.push(gc ? 'generic outreach contact set to ' + gc : 'generic outreach contact cleared'); }
 if ('contact_info' in patch) what.push(patch.contact_info ? 'point of contact (follow-ups) set to ' + patch.contact_info.split(/\n/)[0].slice(0, 80) : 'point of contact cleared');
-if ('cadence_profile' in patch) what.push('cadence set to ' + (patch.cadence_profile || 'team default') + (patch.cadence_profile === 'custom' && patch.cadence_days ? ' (every ' + patch.cadence_days + ' days)' : ''));
+if ('cadence_profile' in patch) what.push('cadence set to ' + (patch.cadence_profile || 'my cadence (the owner\'s own)') + (patch.cadence_profile === 'custom' && patch.cadence_days ? ' (every ' + patch.cadence_days + ' days)' : ''));
 if (first && what.length) await logUserActivity(env, user, first, 'settings', 'Account settings for ' + (first.customer_name || 'this customer') + ': ' + what.join('; ') + ' - ' + updated + ' invoice' + (updated === 1 ? '' : 's') + '.');
 } catch (e) {}
 }
@@ -7362,7 +7365,7 @@ const to = group.to;
 const recipient = cadenceRecipient(group.items[0].account);
 // How often this customer's regular touch repeats: the tightest cadence
 // profile among their open invoices (weekly unless someone picked another).
-const intervalDays = group.items.reduce(function (m, it) { return Math.min(m, cadenceIntervalDays(it.account)); }, 7);
+const intervalDays = group.items.reduce(function (m, it) { return Math.min(m, cadenceIntervalDays(it.account, settings)); }, 365);
 const sinceIso = new Date(now.getTime() - intervalDays * 86400000).toISOString();
 const touchWord = intervalDays === 7 ? 'Weekly' : (intervalDays === 1 ? 'Daily' : 'Every ' + intervalDays + ' days');
 
@@ -7643,12 +7646,16 @@ paused: { label: 'Paused (no automated outreach)', days: 0 }
 function cadenceProfileOf(account) { const k = String((account && account.cadence_profile) || '').toLowerCase(); return CADENCE_PROFILES[k] ? k : 'standard'; }
 // 'custom' repeats every cadence_days days (1-365); without a usable number
 // it behaves like Standard.
-function cadenceIntervalDays(account) {
-const k = cadenceProfileOf(account);
-if (k === 'custom') { const n = Math.round(Number(account && account.cadence_days)); return isFinite(n) && n >= 1 && n <= 365 ? n : 7; }
-return CADENCE_PROFILES[k].days || 7;
+// The owner's own interval ("My cadence", My Account -> Follow-up cadence):
+// what every account on their files uses unless the account picks its own.
+function ownIntervalDays(settings) { const n = Math.round(Number(settings && settings.interval_days)); return isFinite(n) && n >= 1 && n <= 365 ? n : 7; }
+function cadenceIntervalDays(account, settings) {
+const raw = String((account && account.cadence_profile) || '').toLowerCase();
+if (!CADENCE_PROFILES[raw]) return ownIntervalDays(settings);
+if (raw === 'custom') { const n = Math.round(Number(account && account.cadence_days)); return isFinite(n) && n >= 1 && n <= 365 ? n : ownIntervalDays(settings); }
+return CADENCE_PROFILES[raw].days || ownIntervalDays(settings);
 }
-const CADENCE_DEFAULTS = { enabled: false, require_review: true, max_per_week: 2, contact_days: [1, 3, 5, 7, 10, 15, 25], demand_letter_day: 30, noil_day: 40, quiet_start: '20:00', quiet_end: '08:00', time_zone: 'America/Chicago', sender_name: null, reply_to: null };
+const CADENCE_DEFAULTS = { enabled: false, require_review: true, max_per_week: 2, interval_days: 7, contact_days: [1, 3, 5, 7, 10, 15, 25], demand_letter_day: 30, noil_day: 40, quiet_start: '20:00', quiet_end: '08:00', time_zone: 'America/Chicago', sender_name: null, reply_to: null };
 async function handleCadenceSettingsGet(request, env) {
 const user = await getSessionUser(request, env);
 if (!user) return json({ ok: false }, 401);
@@ -7859,7 +7866,7 @@ userId: u.id, name: u.full_name || u.email, email: u.email, role: u.role,
 office: u.role === 'admin' ? null : (u.office || null), offices: u.role === 'admin' ? null : userOffices(u), officeLabel: (u.role === 'admin' || !userOffices(u)) ? 'All cities' : userOffices(u).map(function (k) { return offices[k] || k; }).join(', '),
 departments: u.role === 'admin' ? null : depts, departmentLabels: (u.role === 'admin' || !depts) ? ['All businesses'] : depts.map(function (k) { return departments[k] || k; }),
 customerScope: u.role === 'admin' ? null : (u.customer_scope || null),
-enabled: !!r.enabled, requireReview: r.require_review !== false, maxPerWeek: r.max_per_week, contactDays: r.contact_days || [], demandLetterDay: r.demand_letter_day || null, noilDay: r.noil_day || null,
+enabled: !!r.enabled, requireReview: r.require_review !== false, maxPerWeek: r.max_per_week, intervalDays: ownIntervalDays(r), contactDays: r.contact_days || [], demandLetterDay: r.demand_letter_day || null, noilDay: r.noil_day || null,
 quietStart: r.quiet_start, quietEnd: r.quiet_end, timeZone: r.time_zone, configured: !!byUser[String(u.id)],
 canEdit: user.role === 'admin' || String(u.id) === String(user.id), isSelf: String(u.id) === String(user.id)
 };
@@ -7877,6 +7884,12 @@ if (typeof body.requireReview === 'boolean') patch.require_review = body.require
 if (body.maxPerWeek !== undefined) {
 const n = parseInt(body.maxPerWeek, 10);
 if (!isNaN(n) && n >= 1 && n <= 7) patch.max_per_week = n;
+}
+// My cadence: how often this teammate's automated follow-ups repeat on every
+// account that has no cadence of its own (1-365 days).
+if (body.intervalDays !== undefined) {
+const n = parseInt(body.intervalDays, 10);
+if (!isNaN(n) && n >= 1 && n <= 365) patch.interval_days = n;
 }
 // Schedule and guardrails, validated so the sweep never reads a bad row.
 const dayNum = function (v, max) { const n = parseInt(v, 10); return (!isNaN(n) && n >= 1 && n <= (max || 365)) ? n : null; };
@@ -13207,6 +13220,7 @@ async function handleMe(request, env) {
     demandMergeFields: DEMAND_MERGE_FIELDS,
     overdueDigestTo: (function () { const c = tenantSettingsOf(user).overdueDigest; return c && c.to ? (Array.isArray(c.to) ? c.to.join(', ') : String(c.to)) : null; })(),
     creditInEmails: creditInEmails(user),
+    cadenceIntervalDays: await (async function () { try { const r = await pgSelectOne(env, 'cadence_settings', 'tenant_id=' + pgEq(user.tenant_id) + '&user_id=' + pgEq(user.id) + '&select=interval_days'); return ownIntervalDays(r); } catch (e) { return 7; } })(),
     officesConfigured: !!user.tenant_offices,
     integrationMode: selfServeIntegrationMode(user),
     integrationProvider: selfServeIntegrationMode(user) ? SELF_SERVE_INTEGRATION_MODES[selfServeIntegrationMode(user)] : null,
