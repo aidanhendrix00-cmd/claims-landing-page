@@ -7963,9 +7963,9 @@ Hard rules - these override everything above:
     const n = ctx.invoices.length;
     const iesCount = ctx.invoices.filter(hasIesPdf).length;
     const rows = [];
-    // The statement itself always goes (the box is ticked and locked on purpose);
-    // Preview builds the same PDF that will be sent so it can be checked first.
-    rows.push('<div class="doc-check"><input type="checkbox" id="stmt-chk-statement" checked disabled title="The Account Statement always goes with this email"><label for="stmt-chk-statement">Account Statement PDF <span style="color:var(--slate-soft);">(' + (ctx.savedName ? hEsc(ctx.savedName) : n + ' invoice' + (n === 1 ? '' : 's') + ', built when you send') + ' &middot; always attached)</span></label>' +
+    // The statement itself goes by default; untick it to send only the invoice
+    // PDFs and documents. Preview builds the same PDF Send will, to check first.
+    rows.push('<div class="doc-check"><input type="checkbox" id="stmt-chk-statement" value="statement" ' + (checked['statement'] === false ? '' : 'checked') + ' onchange="stmtStatementToggled()"><label for="stmt-chk-statement">Account Statement PDF <span style="color:var(--slate-soft);">(' + (ctx.savedName ? hEsc(ctx.savedName) : n + ' invoice' + (n === 1 ? '' : 's') + ', built when you send') + ')</span></label>' +
       '<span style="margin-left:auto;display:inline-flex;gap:4px;">' + (ctx.statementId ? '<button type="button" class="btn-small" onclick="viewSavedStatement(' + JSON.stringify(String(ctx.statementId)) + ')">View</button>' : '<button type="button" class="btn-small" id="stmt-preview-btn" onclick="previewStatementDraftPdf()">Preview</button>') + '</span></div>');
     if(iesCount){
       // Same ten the server attaches: the largest open balances first.
@@ -7990,6 +7990,14 @@ Hard rules - these override everything above:
     const note = document.getElementById('stmt-upload-note'); if(note && reset) note.textContent = '';
   }
   function stmtAttachIesTicked(){ const c = document.getElementById('stmt-chk-ies'); return c ? !!c.checked : true; }
+  function stmtAttachStatementTicked(){ const c = document.getElementById('stmt-chk-statement'); return c ? !!c.checked : true; }
+  function stmtStatementToggled(){
+    const ctx = stmtDraftCtx; const note = document.getElementById('stmt-attach-note'); if(!ctx || !note) return;
+    const n = ctx.invoices.length;
+    note.textContent = stmtAttachStatementTicked()
+      ? (ctx.savedName ? 'Attaching the saved statement: ' + ctx.savedName : 'A fresh Account Statement PDF for these ' + n + ' invoice' + (n === 1 ? '' : 's') + ' will be built and attached when you send.')
+      : 'No Account Statement PDF will be attached — only the invoice PDFs and documents ticked above. Check the message still reads right without it.';
+  }
   // Builds the statement PDF exactly as Send will and opens it in a new tab.
   async function previewStatementDraftPdf(){
     const ctx = stmtDraftCtx; if(!ctx) return;
@@ -8074,7 +8082,8 @@ Hard rules - these override everything above:
     btn.disabled = true; btn.textContent = 'Building statement…';
     try{
       let pdf = null;
-      if(!ctx.statementId) pdf = await buildStatementPdf(ctx.g, ctx.invoices);
+      const attachStatement = stmtAttachStatementTicked();
+      if(attachStatement && !ctx.statementId) pdf = await buildStatementPdf(ctx.g, ctx.invoices);
       btn.textContent = 'Sending…';
       const n = ctx.invoices.length;
       if(!state.currentUser){
@@ -8086,8 +8095,8 @@ Hard rules - these override everything above:
         if(acctPanelKey){ loadAccountStatements(ctx.g.name); renderAccountPanel(); document.getElementById('overlay-account').classList.add('open'); }
         return;
       }
-      const payload = { customerName: ctx.g.name, accountIds: ctx.invoices.map(function(i){ return i.id; }), to: to.join(', '), cc: document.getElementById('stmt-cc').value || '', subject: subject, body: body, localDate: localDay(), recipient: 'contact', documentIds: stmtSelectedDocIds(), attachInvoicePdf: stmtAttachIesTicked() };
-      if(ctx.statementId) payload.statementId = ctx.statementId; else { payload.pdfBase64 = pdf.base64; payload.fileName = pdf.fileName; }
+      const payload = { customerName: ctx.g.name, accountIds: ctx.invoices.map(function(i){ return i.id; }), to: to.join(', '), cc: document.getElementById('stmt-cc').value || '', subject: subject, body: body, localDate: localDay(), recipient: 'contact', documentIds: stmtSelectedDocIds(), attachInvoicePdf: stmtAttachIesTicked(), attachStatement: attachStatement };
+      if(!attachStatement){ /* nothing to attach */ } else if(ctx.statementId) payload.statementId = ctx.statementId; else { payload.pdfBase64 = pdf.base64; payload.fileName = pdf.fileName; }
       const r = await fetch('/api/accounts/send-statement', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
       const d = await r.json();
       if(!d || !d.ok){
