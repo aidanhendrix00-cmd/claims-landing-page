@@ -1407,6 +1407,8 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   'table.acct-table td{padding:12px 12px;border-bottom:1px solid #F0EDE3;vertical-align:middle;} ' +
   'table.acct-table tr:last-child td{border-bottom:none;} ' +
   '.filters-row{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:18px;} ' +
+  '.filters-row select{font-family:inherit;font-size:13.5px;padding:9px 34px 9px 12px;border:1.5px solid #E5E0D2;border-radius:8px;background:#fff url("data:image/svg+xml;utf8,<svg xmlns=\'http://www.w3.org/2000/svg\' width=\'12\' height=\'8\' viewBox=\'0 0 12 8\'><path d=\'M1 1l5 5 5-5\' fill=\'none\' stroke=\'%23615D53\' stroke-width=\'1.8\' stroke-linecap=\'round\' stroke-linejoin=\'round\'/></svg>") no-repeat right 12px center;color:#171717;-webkit-appearance:none;appearance:none;min-width:180px;cursor:pointer;} ' +
+  '.filters-row select:focus{outline:none;border-color:#DCC393;box-shadow:0 0 0 3px rgba(220,195,147,.25);} ' +
   REPORTS_CSS +
   '.team-name-cell{display:flex;align-items:center;gap:10px;} ' +
   '.team-avatar{width:32px;height:32px;border-radius:50%;background:#F0EDE3;color:#615D53;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;flex-shrink:0;} ' +
@@ -1751,10 +1753,10 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   '  function teamMsg(t,ok){ var el=document.getElementById("teamMsg"); if(!el) return; if(!t){ el.style.display="none"; el.textContent=""; return; } el.style.display="block"; el.style.color=ok?"#1E5245":"#B3261E"; el.textContent=t; } ' +
   '  function populateFilterOptions(){ ' +
   '    var offices={}; ' +
-  '    state.team.forEach(function(u){ if(u.office) offices[u.office]=1; }); ' +
+  '    state.team.forEach(function(u){ if(u.office) offices[u.office]=1; (u.offices||[]).forEach(function(o){ offices[o]=1; }); }); ' +
   '    var officeSel=document.getElementById("filterOffice"); ' +
   '    var cur=officeSel.value; ' +
-  '    officeSel.innerHTML="<option value=\\"\\">All offices</option>"+Object.keys(offices).sort().map(function(o){return "<option value=\\""+esc(o)+"\\">"+esc(officeLabel(o))+"</option>";}).join(""); ' +
+  '    officeSel.innerHTML="<option value=\\"\\">"+(claimsOps()?"All IES files":"All offices")+"</option>"+Object.keys(offices).sort(function(a,b){ return String(accessLabel(a)).localeCompare(String(accessLabel(b))); }).map(function(o){return "<option value=\\""+esc(o)+"\\">"+esc(accessLabel(o))+"</option>";}).join(""); ' +
   '    officeSel.value=cur; ' +
   '  } ' +
   '  function renderTeamTab(){ ' +
@@ -1769,7 +1771,7 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   '    var typeVal=document.getElementById("filterType").value; ' +
   '    var rows=state.team.filter(function(u){ ' +
   '      if(u.status==="disabled") return false; ' +
-  '      if(officeVal&&u.office!==officeVal) return false; ' +
+  '      if(officeVal&&u.office!==officeVal&&(u.offices||[]).indexOf(officeVal)===-1) return false; ' +
   '      if(typeVal&&u.role!==typeVal) return false; ' +
   '      return true; ' +
   '    }).sort(function(a,b){ ' +
@@ -1796,7 +1798,7 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   '      tr.innerHTML= ' +
   '        "<td><div class=\\"team-name-cell\\"><div class=\\"team-avatar\\">"+esc(initials(u.name))+"</div>"+esc(u.name)+(isSelf?" <span style=\\"color:#8A8578;font-size:11px;\\">(you)</span>":"")+"</div></td>"+ ' +
   '        "<td>"+esc(u.email)+"</td>"+ ' +
-  '        "<td>"+esc((u.offices&&u.offices.length)?u.offices.map(officeLabel).join(", "):(u.office?officeLabel(u.office):(u.role==="admin"||claimsOps()?"All cities":EMDASH)))+(claimsOps()&&u.role!=="admin"?"<div style=\\"font-size:11.5px;color:#8A8578;\\">"+esc((u.departments&&u.departments.length)?u.departments.map(function(k){ return deptMap()[k]||k; }).join(", "):"All businesses")+"</div>":"")+"</td>"+ ' +
+  '        "<td>"+esc((u.offices&&u.offices.length)?u.offices.map(accessLabel).join(", "):(u.office?accessLabel(u.office):(u.role==="admin"||claimsOps()?accessAllWord():EMDASH)))+"</td>"+ ' +
   '        "<td><span class=\\"role-pill "+esc(u.role)+"\\">"+esc(ROLE_LABEL[u.role]||titleCase(u.role))+"</span></td>"+ ' +
   '        "<td>"+esc(stLabel)+"</td>"+ ' +
   '        credsCell+editCell; ' +
@@ -2144,11 +2146,16 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   '    return "<label class=\\"all\\"><input type=\\"checkbox\\" data-all=\\"1\\" "+(isAll?"checked":"")+"> All businesses</label>"+keys.map(function(k){ return "<label><input type=\\"checkbox\\" value=\\""+esc(k)+"\\" "+(!isAll&&selected.indexOf(k)!==-1?"checked":"")+"> "+esc(all[k])+"</label>"; }).join(""); } ' +
   '  function deptListRead(){ var box=document.getElementById("editModalDepts"); if(!box) return null; var all=box.querySelector("input[data-all]"); if(all&&all.checked) return null; var keys=[].slice.call(box.querySelectorAll("input[value]:checked")).map(function(i){return i.value;}); return keys.length?keys:null; } ' +
   '  function wireDeptList(){ wireCheckList(document.getElementById("editModalDepts")); wireCheckList(document.getElementById("editModalCities")); } ' +
-  '  function cityListHTML(selected){ var om=officeMap(); var keys=Object.keys(om).sort(function(a,b){ return String(om[a]).localeCompare(String(om[b])); }); var isAll=!selected||!selected.length; ' +
-  '    return "<label class=\\"all\\"><input type=\\"checkbox\\" data-all=\\"1\\" "+(isAll?"checked":"")+"> All cities</label>"+keys.map(function(k){ return "<label><input type=\\"checkbox\\" value=\\""+esc(k)+"\\" "+(!isAll&&selected.indexOf(k)!==-1?"checked":"")+"> "+esc(om[k])+"</label>"; }).join(""); } ' +
+  // Revolve pack: access is by IES company file, named exactly as on the
+  // Integrations tab (the key is the file's office slug underneath).
+  '  function fileMap(){ var m={}; ((state.me&&state.me.files)||[]).forEach(function(f){ if(!f||!f.key) return; m[f.key]=m[f.key]?m[f.key]+" / "+f.name:f.name; }); return m; } ' +
+  '  function accessLabel(k){ var om=officeMap(); if(claimsOps()){ var fm=fileMap(); return fm[k]||om[k]||k; } return om[k]||k; } ' +
+  '  function accessAllWord(){ return claimsOps()?"All IES files":"All cities"; } ' +
+  '  function cityListHTML(selected){ var om=officeMap(); var fm=claimsOps()?fileMap():null; var keys=Object.keys(om).filter(function(k){ return !fm||fm[k]||(selected&&selected.indexOf(k)!==-1); }).sort(function(a,b){ return String(accessLabel(a)).localeCompare(String(accessLabel(b))); }); var isAll=!selected||!selected.length; ' +
+  '    return "<label class=\\"all\\"><input type=\\"checkbox\\" data-all=\\"1\\" "+(isAll?"checked":"")+"> "+accessAllWord()+"</label>"+keys.map(function(k){ return "<label><input type=\\"checkbox\\" value=\\""+esc(k)+"\\" "+(!isAll&&selected.indexOf(k)!==-1?"checked":"")+"> "+esc(accessLabel(k))+"</label>"; }).join(""); } ' +
   '  function cityListRead(){ var box=document.getElementById("editModalCities"); if(!box) return null; var all=box.querySelector("input[data-all]"); if(all&&all.checked) return null; var keys=[].slice.call(box.querySelectorAll("input[value]:checked")).map(function(i){return i.value;}); return keys.length?keys:null; } ' +
   '  function wireCheckList(box){ if(!box) return; box.addEventListener("change",function(e){ var all=box.querySelector("input[data-all]"); if(e.target===all){ if(all.checked) box.querySelectorAll("input[value]").forEach(function(i){i.checked=false;}); else if(!box.querySelector("input[value]:checked")) all.checked=true; } else { if(all) all.checked=!box.querySelector("input[value]:checked"); } }); } ' +
-  '  function syncDeptRow(){ var role=document.getElementById("editModalRole").value; var on=claimsOps()&&role!=="admin"; var row=document.getElementById("editModalDeptRow"); if(row) row.style.display=(on&&Object.keys(deptMap()).length)?"block":"none"; var crow=document.getElementById("editModalCityRow"); if(crow) crow.style.display=(claimsOps()&&role!=="admin")?"block":"none"; var orow=document.getElementById("editModalOfficeRow"); if(orow) orow.style.display=claimsOps()?"none":"block"; } ' +
+  '  function syncDeptRow(){ var role=document.getElementById("editModalRole").value; var row=document.getElementById("editModalDeptRow"); if(row) row.style.display="none"; var crow=document.getElementById("editModalCityRow"); if(crow){ crow.style.display=(claimsOps()&&role!=="admin")?"block":"none"; var lab=crow.querySelector("label"); if(lab) lab.textContent=claimsOps()?"IES file access":"City access"; var hint=crow.querySelector(".acct-card-sub"); if(hint) hint.textContent=claimsOps()?"Leave \\"All IES files\\" on for someone who works every file, or tick only the IES files this person works. Everything they see - invoices, accounts, credits, reports and their automated cadence - is limited to those files.":"Leave \\"All cities\\" on, or tick each city this person works."; } var orow=document.getElementById("editModalOfficeRow"); if(orow) orow.style.display=claimsOps()?"none":"block"; } ' +
   '  function openEditModal(id){ ' +
   '    state.editingId=id; ' +
   '    var backdrop=document.getElementById("editModalBackdrop"); ' +
@@ -2191,7 +2198,7 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   '        if(!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)){ modalMsg("Enter a valid email address."); return; } ' +
   '        saveBtn.disabled=true; ' +
   '        var cities=claimsOps()?cityListRead():null; ' +
-  '        postJson("/api/team/invite",{email:email,fullName:name,role:newRole,office:claimsOps()?(cities?cities[0]:""):office,offices:claimsOps()?cities:undefined,departments:claimsOps()?deptListRead():null}).then(function(d){ ' +
+  '        postJson("/api/team/invite",{email:email,fullName:name,role:newRole,office:claimsOps()?(cities?cities[0]:""):office,offices:claimsOps()?cities:undefined,departments:null}).then(function(d){ ' +
   '          saveBtn.disabled=false; ' +
   '          if(!d||!d.ok){ modalMsg((d&&d.error)||"Could not send the invite."); return; } ' +
   '          closeEditModal(); teamMsg("Invite sent to "+email+".",true); ' +
@@ -2200,7 +2207,7 @@ const ACCOUNT_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="U
   '      }else{ ' +
   '        saveBtn.disabled=true; ' +
   '        var cities2=claimsOps()?cityListRead():null; ' +
-  '        postJson("/api/team/update",{id:state.editingId,role:newRole,office:claimsOps()?(cities2?cities2[0]:""):office,offices:claimsOps()?cities2:undefined,departments:claimsOps()?deptListRead():undefined}).then(function(d){ ' +
+  '        postJson("/api/team/update",{id:state.editingId,role:newRole,office:claimsOps()?(cities2?cities2[0]:""):office,offices:claimsOps()?cities2:undefined,departments:claimsOps()?null:undefined}).then(function(d){ ' +
   '          saveBtn.disabled=false; ' +
   '          if(!d||!d.ok){ modalMsg((d&&d.error)||"Could not save those changes."); return; } ' +
   '          closeEditModal(); teamMsg("Changes saved.",true); ' +
