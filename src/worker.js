@@ -4646,6 +4646,9 @@ paidAt = nowIso;
 } else {
 paidAt = rawPaidAt !== null ? rawPaidAt : existing.paid_at;
 }
+// A contact a person set (dashboard edit, or an admin's customer contact
+// list) stays put; the accounting system's billing email never replaces it.
+if (existing.contact_locked) { delete commonFields.contact; delete commonFields.contact_email; }
 const updateFields = Object.assign({}, commonFields, {
 paid_at: paidAt,
 noil_sent_at: rawNoilSentAt !== null ? rawNoilSentAt : existing.noil_sent_at,
@@ -4659,6 +4662,12 @@ wa_signed_at: rawWaSignedAt !== null ? rawWaSignedAt : existing.wa_signed_at
 if (rowDiffers(existing, updateFields)) await pgUpdate(env, 'accounts', 'id=' + pgEq(existing.id), updateFields);
 acctId = existing.id;
 } else {
+// A new invoice for a customer whose contact a person has set inherits that
+// contact, so the customer list stays whole as invoices arrive.
+try {
+const sib = await pgSelectOne(env, 'accounts', 'tenant_id=' + pgEq(integration.tenant_id) + '&customer_name=' + pgEq(commonFields.customer_name) + '&contact_locked=is.true&select=contact,contact_email,contact_info&order=updated_at.desc');
+if (sib) { commonFields.contact = sib.contact || null; commonFields.contact_email = sib.contact_email || null; if (sib.contact_info) commonFields.contact_info = sib.contact_info; commonFields.contact_locked = true; }
+} catch (e) {}
 const inserted = await pgInsert(env, 'accounts', Object.assign({
 tenant_id: integration.tenant_id, integration_id: integration.id, external_id: String(raw.externalId)
 }, commonFields, {
@@ -6892,6 +6901,7 @@ const v = String(body.contactEmail || '').trim().slice(0, 200);
 if (v && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return json({ ok: false, error: 'Enter a valid email address.' }, 400);
 patch.contact_email = v || null;
 }
+if ('contact' in patch || 'contact_email' in patch) patch.contact_locked = !!(patch.contact || patch.contact_email);
 if (Object.prototype.hasOwnProperty.call(body, 'contactInfo')) patch.contact_info = String(body.contactInfo || '').trim().slice(0, 1000) || null;
 if (Object.prototype.hasOwnProperty.call(body, 'cadenceProfile')) { const v = String(body.cadenceProfile || '').trim().toLowerCase(); patch.cadence_profile = CADENCE_PROFILES[v] ? v : null; }
 if (Object.prototype.hasOwnProperty.call(body, 'cadenceDays')) { const n = Math.round(Number(body.cadenceDays)); patch.cadence_days = isFinite(n) && n >= 1 && n <= 365 ? n : null; }
