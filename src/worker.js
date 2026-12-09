@@ -10382,7 +10382,15 @@ push(d.created_at, 'document', 'Document added: ' + (d.doc_kind || 'File'), (d.d
 // summary - not the whole email. The same reply recorded twice (two
 // mailboxes on the thread) is shown once.
 const seenReply = {};
+// A send is already on the timeline from the comms log (with who sent it
+// and the subject); the dashboard notes that describe the same send -
+// "Account Statement ... sent to ..." and "Outreach via Accounts with
+// account statement ..." - would say it a second and third time, so they
+// are left out when a comms entry sits in the same minute.
+const sentMinutes = {};
+comms.forEach(function (c) { if (c.sent_at) sentMinutes[String(new Date(c.sent_at).toISOString()).slice(0, 16)] = true; });
 notes.forEach(function (n) {
+if (n.source === 'dashboard' && /^(Account Statement\b.*\bsent to\b|Outreach via Accounts\b.*\bsent to\b|Follow-up sent to\b)/i.test(String(n.body || '')) && n.occurred_at && sentMinutes[String(new Date(n.occurred_at).toISOString()).slice(0, 16)]) return;
 if (n.source === 'reply') {
 const r = replyNoteParts(n.body);
 const key = String(n.occurred_at || '').slice(0, 16) + '|' + r.text.slice(0, 400);
