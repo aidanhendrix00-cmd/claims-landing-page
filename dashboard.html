@@ -464,6 +464,13 @@
   table.sheet tr:hover td{background:#FAFBFA;}
   table.sheet .amt{font-family:var(--font-mono);}
   table.sheet .resp-summary{white-space:normal;max-width:220px;font-size:11.5px;color:var(--slate);}
+  table.log .resp-msg-cell{white-space:normal;max-width:360px;min-width:220px;}
+  .resp-msg{white-space:pre-wrap;font-size:12px;line-height:1.45;color:var(--ink);}
+  .resp-msg.clamp{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;}
+  .resp-msg.empty{color:var(--slate);font-style:italic;}
+  .linkish{background:none;border:0;padding:2px 0 0;color:var(--accent,#2563eb);font-size:11.5px;cursor:pointer;text-decoration:underline;}
+  .msg-gist{font-size:12px;color:var(--slate);margin:0 0 8px;padding:8px 10px;background:var(--bg-soft,#f6f5f2);border-radius:8px;}
+  .msg-gist span{display:block;font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;margin-bottom:2px;}
   .week-filter{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;}
   .week-filter .wf-label{font-family:var(--font-mono);font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--slate-soft);margin-right:2px;}
   .wf-box{display:inline-flex;align-items:center;gap:6px;padding:6px 11px;border:1px solid var(--line);border-radius:999px;background:#fff;font-size:12px;color:var(--slate);cursor:pointer;user-select:none;transition:border-color .15s ease,background .15s ease,color .15s ease,transform .15s ease;}
@@ -6816,7 +6823,7 @@ function todoRowHTML(item, num, priority){
     const pg = pageOf('responses', rows, [q, f.type, f.status, f.from, f.to, f.sort, state.deptFilter, state.officeFilter].join('|'));
     wrap.innerHTML = pagerHTML(pg, 'responses', 'top') + `
       <table class="log">
-        <thead><tr><th>Customer</th><th>Amount</th><th>Received</th><th>In Response To</th><th>Job Status</th><th>Response Summary</th><th>Response</th></tr></thead>
+        <thead><tr><th>Customer</th><th>Amount</th><th>Received</th><th>In Response To</th><th>Job Status</th><th>Response Summary</th><th>Their Message</th></tr></thead>
         <tbody>
           ${pg.rows.map(r => `
             <tr>
@@ -6826,7 +6833,7 @@ function todoRowHTML(item, num, priority){
               <td>${r.viaStatement ? '<span class="badge stmt-reply">Reply to account statement</span><div style="font-size:11px;color:var(--slate);margin-top:2px;">Outreach via Accounts</div>' : r.inResponseTo}</td>
               <td><span class="badge sfstatus"><span class="sfdot"></span>${STATUS_LABELS[r.jobStatus] || r.jobStatus}</span></td>
               <td class="resp-summary">${r.summary}</td>
-              <td style="white-space:nowrap;"><button class="btn-small" onclick="openResponseSeen(${JSON.stringify(r.invoiceId)})" title="Read the most recent response received on this account">See Response</button></td>
+              <td class="resp-msg-cell">${replyMessageCell(r)}</td>
             </tr>
           `).join('')}
         </tbody>
@@ -8637,6 +8644,44 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
   function responsesFor(id){
     return state.responsesLog.filter(r => String(r.invoiceId) === String(id)).slice().sort((a, b) => responseTime(b) - responseTime(a));
   }
+  // The customer's own words. Every reply the inbox captures is kept on the
+  // account as a note (source "reply") whose body is a lead line - who it was
+  // from and the subject - then the email itself. Newest first; the lead line
+  // is dropped so what is left is exactly what the customer wrote.
+  function replyMessagesFor(id){
+    const inv = findInv(id);
+    return ((inv && inv.activity) || [])
+      .filter(function(a){ return a.source === 'reply' && a.text; })
+      .sort(function(a, b){ return String(b.at || '') < String(a.at || '') ? -1 : (String(b.at || '') > String(a.at || '') ? 1 : 0); })
+      .map(function(a){ const t = String(a.text); const i = t.indexOf(':\n\n'); return { at: a.at, ts: a.ts, text: (i !== -1 ? t.slice(i + 3) : t).trim() }; });
+  }
+  // Pairs a logged response with the captured email that produced it (the
+  // reply note written at the same time); older CRM-synced responses have no
+  // email on file, so they fall back to their summary.
+  function replyMessageFor(r){
+    const msgs = replyMessagesFor(r.invoiceId);
+    if(!msgs.length) return null;
+    const t = responseTime(r);
+    if(!t) return msgs[0];
+    let best = msgs[0], gap = Infinity;
+    msgs.forEach(function(m){ const d = Math.abs(logTime(m.at) - t); if(d < gap){ gap = d; best = m; } });
+    return gap <= 36 * 3600000 ? best : msgs[0];
+  }
+  // A long email stays out of the way: three lines, then "Show more".
+  function replyMessageCell(r){
+    const m = replyMessageFor(r);
+    if(!m) return '<span class="resp-msg empty" title="This response was synced before the inbox began keeping the email itself">' + hEsc(r.summary || '\u2014') + '</span>';
+    const key = 'rm' + String(r.invoiceId).replace(/[^A-Za-z0-9_-]/g, '') + '-' + String(logTime(m.at) || 0);
+    const long = m.text.length > 180 || (m.text.match(/\n/g) || []).length > 2;
+    return '<div class="resp-msg clamp" id="' + key + '">' + hEsc(m.text) + '</div>' +
+      (long ? '<button type="button" class="linkish" onclick="toggleReplyMessage(\'' + key + '\', this)">Show more</button>' : '');
+  }
+  function toggleReplyMessage(key, btn){
+    const el = document.getElementById(key); if(!el) return;
+    const open = el.classList.toggle('open');
+    el.classList.toggle('clamp', !open);
+    if(btn) btn.textContent = open ? 'Show less' : 'Show more';
+  }
   function responseSourceLabel(r){
     if(r.source === 'automation') return 'Captured automatically from the reply';
     if(r.source === 'crm') return 'Synced from ' + (sysLabel() === 'CRM' ? 'your CRM' : sysLabel());
@@ -8703,7 +8748,9 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
         '<span>Job status</span><b>' + hEsc(STATUS_LABELS[r.jobStatus] || r.jobStatus || '\u2014') + '</b>' +
         '<span>Source</span><b>' + hEsc(responseSourceLabel(r)) + '</b>' +
       '</div>' +
-      '<div class="msg-body">' + hEsc(r.summary || '') + '</div>' +
+      (function(){ const m = replyMessageFor(r); return m
+        ? '<div class="msg-gist"><span>Summary</span>' + hEsc(r.summary || '') + '</div><div class="msg-body">' + hEsc(m.text) + '</div>'
+        : '<div class="msg-body">' + hEsc(r.summary || '') + '</div>'; })() +
       '</div>';
     if(!others.length){ earlierWrap.style.display = 'none'; return; }
     earlierWrap.style.display = '';
