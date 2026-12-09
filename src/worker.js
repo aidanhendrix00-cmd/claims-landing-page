@@ -4951,19 +4951,30 @@ return t.access_token;
 }
 
 /* ---- API calls (sequential, with retry and rate-limit backoff) ---- */
-async function qboGet(env, conn, path, attempt) {
-attempt = attempt || 0;
+// QuickBooks Advanced ("enhanced") custom fields - IES's Upload Status among
+// them - only come back when the read asks for them. Queries, the change feed
+// and single-invoice reads ask; if Intuit ever rejects the option the read is
+// repeated without it so the sync never stalls on it.
+const QBO_ENHANCED_INCLUDE = 'include=enhancedAllCustomFields';
+function qboWantsEnhanced(path) { return /^(query\?|cdc\?|invoice\/\d+(\?|$))/.test(path); }
+async function qboGet(env, conn, path, attempt, opts) {
+attempt = attempt || 0; opts = opts || {};
 const token = await qboAccessToken(env, conn);
+const enhanced = !opts.plain && qboWantsEnhanced(path);
 const url = qboApiBase(env) + '/v3/company/' + encodeURIComponent(conn.cfg.realmId) + '/' + path +
-(path.indexOf('?') === -1 ? '?' : '&') + 'minorversion=' + QBO_MINOR_VERSION;
+(path.indexOf('?') === -1 ? '?' : '&') + 'minorversion=' + QBO_MINOR_VERSION + (enhanced ? '&' + QBO_ENHANCED_INCLUDE : '');
 const res = await fetch(url, { headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' } });
 if (res.status === 401 && attempt === 0) {
 conn._access = null; conn.cfg.accessExpiresAt = null; // force a refresh, then retry once
-return qboGet(env, conn, path, 1);
+return qboGet(env, conn, path, 1, opts);
 }
 if ((res.status === 429 || res.status >= 500) && attempt < 3) {
 await qboSleep(800 * Math.pow(2, attempt) + Math.floor(Math.random() * 300));
-return qboGet(env, conn, path, attempt + 1);
+return qboGet(env, conn, path, attempt + 1, opts);
+}
+if (res.status === 400 && enhanced) {
+console.log('QBO_ENHANCED_REJECTED integration=' + conn.id + ' path=' + path.split('?')[0]);
+return qboGet(env, conn, path, attempt, { plain: true });
 }
 const text = await res.text();
 if (!res.ok) {
@@ -5006,11 +5017,17 @@ return f ? String(f.StringValue).trim() : null;
 // IES's "Upload Status" custom field (Uploaded / Not Uploaded): the team's
 // vendor-portal mark. true / false when the field carries a value, undefined
 // when the invoice has no such field or it is blank.
+// Revolve's field is a QuickBooks Advanced dropdown (Uploaded / Not Uploaded);
+// the API returns the chosen option's id, "1" for Uploaded and "2" for Not
+// Uploaded (confirmed on 8 Dec 2026 against 65 invoices the team had marked
+// by hand in clAIms). A text field with the words themselves is read too.
 function qboUploadStatus(inv) {
 const f = (inv.CustomField || []).find(function (x) { return x && /upload/i.test(String(x.Name || '')); });
 if (!f) return undefined;
 const v = String(f.StringValue || '').trim().toLowerCase();
 if (!v) return undefined;
+if (v === '1') return true;
+if (v === '2') return false;
 if (/^(not|no|un|never|pending)\b/.test(v) || /not\s*upload/.test(v)) return false;
 if (/upload|^yes$|^y$|^done$|^complete/.test(v)) return true;
 return undefined;
@@ -5439,22 +5456,29 @@ const cfg = conn.cfg || {};
 let sweep = cfg.sweep || null;
 if (!sweep) {
 const last = cfg.sweepAt ? new Date(cfg.sweepAt).getTime() : 0;
-if (Date.now() - last < QBO_SWEEP_EVERY_MS) return;
-sweep = { phase: 'scan', start: 1, fix: [], startedAt: new Date().toISOString(), scanned: 0, found: 0 };
+// uploadSweepAt: the first sweep after IES Upload Status started flowing
+// runs straight away so existing open invoices pick up their marks.
+if (Date.now() - last < QBO_SWEEP_EVERY_MS && cfg.uploadSweepAt) return;
+sweep = { phase: 'scan', start: 1, fix: [], startedAt: new Date().toISOString(), scanned: 0, found: 0, marks: 0 };
 }
 if (sweep.phase === 'scan') {
 const page = await qboQuery(env, conn, 'Invoice', "Balance > '0'", sweep.start, 1000);
 const prefix = qboExtPrefix(conn);
 const byExt = {};
 for (const chunk of qboChunks(page.map(function (inv) { return prefix + inv.Id; }), 100)) {
-const rows = await pgSelect(env, 'accounts', 'tenant_id=' + pgEq(conn.tenant_id) + '&external_id=in.(' + chunk.map(function (x) { return '"' + String(x).replace(/"/g, '') + '"'; }).join(',') + ')&select=external_id,status,amount,paid_amount');
+const rows = await pgSelect(env, 'accounts', 'tenant_id=' + pgEq(conn.tenant_id) + '&external_id=in.(' + chunk.map(function (x) { return '"' + String(x).replace(/"/g, '') + '"'; }).join(',') + ')&select=external_id,status,amount,paid_amount,portal_uploaded_at,portal_uploaded_by');
 for (const r of rows) byExt[r.external_id] = r;
 }
 for (const inv of page) {
 const ours = byExt[prefix + inv.Id];
 const qboBal = round2(inv.Balance);
 const ourBal = ours ? round2(Number(ours.amount || 0) - Number(ours.paid_amount || 0)) : null;
-if (!ours || ours.status === 'paid' || Math.abs(ourBal - qboBal) > 0.005) { if (sweep.fix.length < 2000) sweep.fix.push(String(inv.Id)); sweep.found++; }
+// IES says uploaded but we show no mark, or IES's own mark was withdrawn:
+// re-read the invoice so the ingest applies the same rules as a live change.
+const ies = qboUploadStatus(inv);
+const markMismatch = !!ours && ((ies === true && !ours.portal_uploaded_at) || (ies === false && ours.portal_uploaded_at && /^IES\b/i.test(String(ours.portal_uploaded_by || ''))));
+if (markMismatch) sweep.marks = (sweep.marks || 0) + 1;
+if (!ours || ours.status === 'paid' || Math.abs(ourBal - qboBal) > 0.005 || markMismatch) { if (sweep.fix.length < 2000) sweep.fix.push(String(inv.Id)); sweep.found++; }
 }
 sweep.scanned += page.length;
 if (page.length < 1000) sweep.phase = 'fix'; else sweep.start += 1000;
@@ -5468,8 +5492,9 @@ const fetched = await qboFetchByIds(env, conn, 'Invoice', batch);
 await qboIngestInvoices(env, conn, fetched);
 }
 if (sweep.fix.length) { await qboSaveConfig(env, conn, { sweep: sweep }); return; }
-console.log('QBO_SWEEP_DONE integration=' + conn.id + ' scanned=' + sweep.scanned + ' fixed=' + sweep.found);
-await qboSaveConfig(env, conn, { sweep: null, sweepAt: new Date().toISOString(), sweepLast: { scanned: sweep.scanned, fixed: sweep.found, at: new Date().toISOString() } });
+console.log('QBO_SWEEP_DONE integration=' + conn.id + ' scanned=' + sweep.scanned + ' fixed=' + sweep.found + ' uploadMarks=' + (sweep.marks || 0));
+const doneAt = new Date().toISOString();
+await qboSaveConfig(env, conn, { sweep: null, sweepAt: doneAt, uploadSweepAt: cfg.uploadSweepAt || doneAt, sweepLast: { scanned: sweep.scanned, fixed: sweep.found, uploadMarks: sweep.marks || 0, at: doneAt } });
 }
 }
 // Money QuickBooks holds for a customer that is not applied to any invoice:
