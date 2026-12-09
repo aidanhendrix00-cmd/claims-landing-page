@@ -465,6 +465,12 @@
   table.sheet .amt{font-family:var(--font-mono);}
   table.sheet .resp-summary{white-space:normal;max-width:220px;font-size:11.5px;color:var(--slate);}
   .msg-lead{font-weight:600;color:var(--slate);margin-bottom:8px;padding-bottom:8px;border-bottom:1px solid var(--line);white-space:normal;}
+  .msg-text{white-space:normal;line-height:1.5;}
+  .msg-text p{margin:0 0 9px;}
+  .msg-text p:last-child{margin-bottom:0;}
+  .msg-text.quoted{margin-top:8px;padding-left:10px;border-left:2px solid var(--line);color:var(--slate);}
+  .linkish{background:none;border:0;padding:4px 0 0;color:var(--accent,#2563eb);font-size:11.5px;cursor:pointer;text-decoration:underline;}
+  .tl-item.reply .tl-detail{color:var(--ink);font-size:12.5px;margin-top:3px;}
   .resp-earlier #resp-earlier{display:none;}
   .resp-earlier.open #resp-earlier{display:block;}
   .resp-earlier .btn-small{margin-top:4px;}
@@ -8647,12 +8653,47 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
   // account as a note (source "reply") whose body is a lead line - who it was
   // from and the subject - then the email itself. Newest first; the lead line
   // is dropped so what is left is exactly what the customer wrote.
+  // A reply note is: lead line, an optional "Summary: ..." line, a blank line,
+  // then the email. The lead names who it came from and the subject.
+  function parseReplyNote(a){
+    const t = String(a.text || '').replace(/\r/g, '');
+    const cut = t.indexOf('\n\n');
+    const head = (cut !== -1 ? t.slice(0, cut) : t).split('\n');
+    let lead = head[0] || '', summary = '';
+    head.slice(1).forEach(function(l){ const m = l.match(/^Summary:\s*(.*)$/); if(m) summary = m[1].trim(); });
+    if(lead.slice(-1) === ':') lead = lead.slice(0, -1);
+    const text = (cut !== -1 ? t.slice(cut + 2) : '').replace(/^\s*\[image:[^\]]*\]\s*$/gim, '').replace(/\n{3,}/g, '\n\n').trim();
+    const fm = lead.match(/\bfrom\s+(.+?)\s+-\s+"/) || lead.match(/\bfrom\s+(.+?)(?:\s+-\s+covers|$)/);
+    const sender = fm ? fm[1].replace(/\s*<[^>]*>\s*/g, ' ').trim() : '';
+    const sm = lead.match(/-\s+"([^"]+)"/);
+    return { at: a.at, ts: a.ts, lead: lead, summary: summary, text: text, sender: sender, subject: sm ? sm[1] : '', viaStatement: /^reply to account statement/i.test(lead) };
+  }
   function replyMessagesFor(id){
     const inv = findInv(id);
+    const seen = {};
     return ((inv && inv.activity) || [])
       .filter(function(a){ return a.source === 'reply' && a.text; })
       .sort(function(a, b){ return String(b.at || '') < String(a.at || '') ? -1 : (String(b.at || '') > String(a.at || '') ? 1 : 0); })
-      .map(function(a){ const t = String(a.text); const i = t.indexOf(':\n\n'); return { at: a.at, ts: a.ts, lead: i !== -1 ? t.slice(0, i).trim() : '', text: (i !== -1 ? t.slice(i + 3) : t).trim() }; });
+      .map(parseReplyNote)
+      .filter(function(m){ const k = String(m.at || '').slice(0, 16) + '|' + m.text.slice(0, 400); if(seen[k]) return false; seen[k] = true; return true; });
+  }
+  // The email as the customer wrote it: paragraphs, not a wall of blank lines,
+  // and anything quoted from the earlier thread folded away.
+  function replyBodyHTML(text, key){
+    const lines = String(text || '').split('\n');
+    let cut = -1;
+    for (let i = 1; i < lines.length; i++) { if (/^\s*(From:|Sent:|On .{4,120} wrote:|-{2,}\s*Original Message|_{6,}|>)/.test(lines[i])) { cut = i; break; } }
+    const own = cut === -1 ? lines : lines.slice(0, cut);
+    const quoted = cut === -1 ? [] : lines.slice(cut);
+    const paras = function(ls){ return ls.join('\n').trim().split(/\n{2,}/).map(function(pg){ return '<p>' + hEsc(pg).replace(/\n/g, '<br>') + '</p>'; }).join(''); };
+    return '<div class="msg-text">' + paras(own) + '</div>' +
+      (quoted.length ? '<button type="button" class="linkish" onclick="toggleQuotedText(this)">Show quoted text</button><div class="msg-text quoted" style="display:none;">' + paras(quoted) + '</div>' : '');
+  }
+  function toggleQuotedText(btn){
+    const q = btn.nextElementSibling; if(!q) return;
+    const open = q.style.display !== 'none';
+    q.style.display = open ? 'none' : 'block';
+    btn.textContent = open ? 'Show quoted text' : 'Hide quoted text';
   }
   // Pairs a logged response with the captured email that produced it (the
   // reply note written at the same time); older CRM-synced responses have no
@@ -8720,7 +8761,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
         '<span>Job status</span><b>' + hEsc(c.jobStatus || '—') + '</b>' +
         '<span>Source</span><b>' + hEsc(c.source || '') + '</b>' +
       '</div>' +
-      '<div class="msg-body">' + (c.lead ? '<div class="msg-lead">' + hEsc(c.lead) + '</div>' : '') + hEsc(c.text || '') + '</div>' +
+      '<div class="msg-body">' + (c.lead ? '<div class="msg-lead">' + hEsc(c.lead) + '</div>' : '') + (c.html ? replyBodyHTML(c.text) : hEsc(c.text || '')) + '</div>' +
       '</div>';
   }
   function renderResponseSeen(){
@@ -8745,7 +8786,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
       const viaStmt = logged ? !!logged.viaStatement : /^reply to account statement/i.test(m.lead || '');
       const when = m && m.at ? hDateTime(m.at) : (logged ? logged.receivedAt : '');
       return { when: when, inResponseTo: logged ? logged.inResponseTo : (viaStmt ? 'Account statement (Outreach via Accounts)' : 'Follow-Up'), viaStatement: viaStmt,
-        jobStatus: status, source: logged ? responseSourceLabel(logged) : 'Captured automatically from the reply', lead: m ? m.lead : '', text: m ? m.text : (logged ? logged.summary : '') };
+        jobStatus: status, source: logged ? responseSourceLabel(logged) : 'Captured automatically from the reply', lead: m ? m.lead : '', text: m ? m.text : (logged ? logged.summary : ''), html: !!m };
     };
     const latest = msgs[0] || null;
     cur.innerHTML = responseCardHTML('Most recent response', cardFor(latest, list[0] || null));
@@ -9010,7 +9051,18 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
     push(account.noilSentAt, 'noil', 'Notice of Intent to Lien sent', null, 'system');
     comms.forEach(function(c){ const t = /noil/i.test(c.label) ? 'noil' : (/demand/i.test(c.label) ? 'demand' : 'followup'); push(c.at, t, c.label + (c.status === 'sent' ? ' sent' : (c.status ? (' - ' + c.status) : '')), [c.recipientRole, c.subject].filter(Boolean).join(' | '), c.source); });
     payments.forEach(function(p){ push(p.at, 'payment', 'Payment received: ' + hMoney(p.amount), [p.method, p.reference ? ('ref ' + p.reference) : null, p.payerName].filter(Boolean).join(' - '), 'dashboard'); });
-    notes.forEach(function(n){ push(n.ts, 'note', n.text, n.author ? ('by ' + hSourceLabel(n.author)) : null, n.source); });
+    const seenReply = {};
+    notes.forEach(function(n){
+      if (n.source === 'reply') {
+        const m = parseReplyNote({ text: n.text, at: n.ts, ts: n.ts });
+        const k = String(n.ts || '').slice(0, 16) + '|' + m.text.slice(0, 400);
+        if (seenReply[k]) return; seenReply[k] = true;
+        const gist = m.summary || m.text.replace(/\s+/g, ' ').slice(0, 180) + (m.text.length > 180 ? '\u2026' : '');
+        push(n.ts, 'reply', (m.viaStatement ? 'Reply to account statement' : 'Reply received') + (m.sender ? ' from ' + m.sender : ''), gist, 'reply');
+        return;
+      }
+      push(n.ts, 'note', n.text, n.author ? ('by ' + hSourceLabel(n.author)) : null, n.source);
+    });
     // Unparsable demo stamps (no year) are the most recent things that happened, so they sort to the top.
     timeline.sort(function(x, y){ const dx = hParse(x.at), dy = hParse(y.at); return (dy ? dy.getTime() : Date.now()) - (dx ? dx.getTime() : Date.now()); });
     return { ok: true, account: account, comms: comms, activity: [], payments: payments, documents: documents, notes: notes, related: related, timeline: timeline };
