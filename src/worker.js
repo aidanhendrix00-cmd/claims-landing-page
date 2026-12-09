@@ -6174,6 +6174,24 @@ const invs = (body.QueryResponse && body.QueryResponse.Invoice) || [];
 r[variant.key] = { status: res.status, invoices: invs.map(shape) };
 if (res.status !== 200) r[variant.key].error = JSON.stringify(body).slice(0, 300);
 }
+// ?scan=N: tally every enhanced custom field across up to N recent
+// invoices (name -> value -> count, with sample invoice numbers), plus
+// what Preferences says about custom fields with the same include.
+const scan = Math.min(1000, parseInt(url.searchParams.get('scan'), 10) || 0);
+if (scan > 0) {
+const q = qboApiBase(env) + '/v3/company/' + encodeURIComponent(conn.cfg.realmId) + '/query?query=' + encodeURIComponent('select * from Invoice orderby TxnDate desc maxresults ' + scan) + '&minorversion=' + QBO_MINOR_VERSION + '&include=enhancedAllCustomFields';
+const res = await fetch(q, { headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' } });
+const body = await res.json().catch(function () { return {}; });
+const invs = (body.QueryResponse && body.QueryResponse.Invoice) || [];
+const tally = {};
+invs.forEach(function (inv) { (inv.CustomField || []).forEach(function (f) { const name = (f.DefinitionId || '?') + ' ' + (f.Name || '?') + ' (' + (f.Type || '?') + ')'; const val = f.StringValue == null ? '(empty)' : String(f.StringValue).slice(0, 40); tally[name] = tally[name] || {}; tally[name][val] = tally[name][val] || { count: 0, docs: [] }; tally[name][val].count++; if (tally[name][val].docs.length < 5) tally[name][val].docs.push(inv.DocNumber); }); });
+r.scan = { status: res.status, scanned: invs.length, fields: tally };
+const pq = qboApiBase(env) + '/v3/company/' + encodeURIComponent(conn.cfg.realmId) + '/query?query=' + encodeURIComponent('select * from Preferences') + '&minorversion=' + QBO_MINOR_VERSION + '&include=enhancedAllCustomFields';
+const pres = await fetch(pq, { headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' } });
+const pbody = await pres.json().catch(function () { return {}; });
+const prefs = (pbody.QueryResponse && pbody.QueryResponse.Preferences && pbody.QueryResponse.Preferences[0]) || {};
+r.preferencesCustomFields = JSON.stringify((prefs.SalesFormsPrefs && prefs.SalesFormsPrefs.CustomField) || null).slice(0, 1500);
+}
 } catch (e) { r.restError = String(e && e.message || e).slice(0, 300); }
 out.connections.push(r);
 }
