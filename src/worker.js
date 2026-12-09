@@ -6184,7 +6184,8 @@ const res = await fetch(q, { headers: { 'Authorization': 'Bearer ' + token, 'Acc
 const body = await res.json().catch(function () { return {}; });
 const invs = (body.QueryResponse && body.QueryResponse.Invoice) || [];
 const tally = {};
-invs.forEach(function (inv) { (inv.CustomField || []).forEach(function (f) { const name = (f.DefinitionId || '?') + ' ' + (f.Name || '?') + ' (' + (f.Type || '?') + ')'; const val = f.StringValue == null ? '(empty)' : String(f.StringValue).slice(0, 40); tally[name] = tally[name] || {}; tally[name][val] = tally[name][val] || { count: 0, docs: [] }; tally[name][val].count++; if (tally[name][val].docs.length < 5) tally[name][val].docs.push(inv.DocNumber); }); });
+const sampleCap = /upload/i.test(url.searchParams.get('full') || '') ? 2000 : 5; // ?full=upload keeps every invoice number for the Upload Status field
+invs.forEach(function (inv) { (inv.CustomField || []).forEach(function (f) { const name = (f.DefinitionId || '?') + ' ' + (f.Name || '?') + ' (' + (f.Type || '?') + ')'; const val = f.StringValue == null ? '(empty)' : String(f.StringValue).slice(0, 40); tally[name] = tally[name] || {}; tally[name][val] = tally[name][val] || { count: 0, docs: [] }; tally[name][val].count++; if (tally[name][val].docs.length < (/upload/i.test(name) ? sampleCap : 5)) tally[name][val].docs.push(inv.DocNumber); }); });
 r.scan = { status: res.status, scanned: invs.length, fields: tally };
 const pq = qboApiBase(env) + '/v3/company/' + encodeURIComponent(conn.cfg.realmId) + '/query?query=' + encodeURIComponent('select * from Preferences') + '&minorversion=' + QBO_MINOR_VERSION + '&include=enhancedAllCustomFields';
 const pres = await fetch(pq, { headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' } });
