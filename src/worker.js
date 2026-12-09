@@ -9720,7 +9720,8 @@ const lines = String(text || '').replace(/\r/g, '').split('\n');
 const out = [];
 for (const ln of lines) {
 if (/^\s*>/.test(ln)) continue;
-if (/^\s*On .{4,120} wrote:\s*$/.test(ln) || /^-{2,}\s*Original Message\s*-{2,}/i.test(ln) || /^\s*From:\s.+$/.test(ln) && out.length > 0 || /^_{10,}$/.test(ln)) break;
+if (/^\s*On .{4,120} wrote:\s*$/.test(ln) || /^-{2,}\s*Original Message\s*-{2,}/i.test(ln) || /^\s*From:(\s.+)?$/.test(ln) && out.length > 0 || /^_{10,}$/.test(ln)) break;
+if (/^\s*\[image:[^\]]*\]\s*$/i.test(ln)) continue;
 out.push(ln);
 }
 return out.join('\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, 6000);
@@ -9833,6 +9834,15 @@ async function inboundRecord(env, mb, thread, msg) {
 // msg: { providerMessageId, messageId, from, subject, receivedAt, text }
 const accounts = await inboundAccountsFor(env, thread);
 if (!accounts.length) return false;
+// The same reply lands in every connected mailbox that was on the thread
+// (the manager's and a coordinator's, say). Its Message-ID is the same in
+// each, so a reply already recorded from another mailbox is not recorded again.
+if (msg.messageId) {
+try {
+const dup = await pgSelectOne(env, 'inbound_replies', 'tenant_id=' + pgEq(thread.tenant_id) + '&message_id=' + pgEq(String(msg.messageId).slice(0, 300)) + '&select=id');
+if (dup) return false;
+} catch (e) {}
+}
 try {
 await pgInsert(env, 'inbound_replies', { tenant_id: thread.tenant_id, mailbox_email: mb.email, provider: mb.provider, provider_message_id: msg.providerMessageId, message_id: msg.messageId || null, thread_key: thread.thread_key, from_email: String(msg.from || '').slice(0, 200), subject: String(msg.subject || '').slice(0, 300), received_at: msg.receivedAt, body_text: String(msg.text || '').slice(0, 6000), account_ids: accounts.map(function (a) { return a.id; }) });
 } catch (e) { return false; } // already recorded (unique) or table missing
@@ -9852,7 +9862,7 @@ const lead = viaStatement
 for (const a of accounts) {
 await pgUpdate(env, 'accounts', 'id=' + pgEq(a.id), { response_summary: result.summary, responded: 'replied', response_kind: viaStatement ? 'statement' : 'invoice', last_contact: day, updated_at: new Date().toISOString() }).catch(function () {});
 await pgInsert(env, 'account_notes', { occurred_at: isNaN(when.getTime()) ? new Date().toISOString() : when.toISOString(), tenant_id: thread.tenant_id, account_id: a.id,
-body: (lead + ':\n\n' + text).slice(0, 4000), author_name: 'clAIms inbox', source: 'reply' }).catch(function () {});
+body: (lead + '\nSummary: ' + String(result.summary || '').replace(/\s+/g, ' ').trim() + '\n\n' + text).slice(0, 4000), author_name: 'clAIms inbox', source: 'reply' }).catch(function () {});
 await logAutomationActivity(env, thread.tenant_id, a, 'response', (viaStatement ? 'Reply to account statement outreach received' : 'Reply received automatically') + (fromLabel ? ' from ' + fromLabel : '') + ' (' + mb.email + ' inbox): ' + result.summary);
 }
 // The customer's message is now the latest on the thread, so the next send
