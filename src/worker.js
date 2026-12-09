@@ -974,7 +974,7 @@ const ACCOUNT_REPORTS_SCRIPT = `<script>
       var given = null; try { given = src.load(kind); } catch(e) { given = null; }
       if(given){ return Promise.resolve(given).then(function(d){ R[kind] = d || []; return R[kind]; }); }
     }
-    var url = { accounts: '/api/accounts', payments: '/api/invoices/payments', comms: '/api/invoices/comms?limit=1000', activity: '/api/team/activity?days=365' }[kind];
+    var url = { accounts: '/api/accounts', payments: '/api/invoices/payments', comms: '/api/invoices/comms?limit=5000', activity: '/api/team/activity?days=365' }[kind];
     return fetch(url, { credentials: 'same-origin', cache: 'no-store' }).then(function(r){ return r.json(); }).then(function(d){
       if(!d || !d.ok) throw new Error((d && d.error) || ('Could not load ' + kind + '.'));
       R[kind] = kind === 'accounts' ? (d.accounts || []) : kind === 'payments' ? (d.payments || []) : kind === 'comms' ? (d.comms || []) : (d.activity || []);
@@ -3178,7 +3178,7 @@ function commsToJson(c, brief) {
     status: c.status, error: c.error,
     // The company-wide log carries a trimmed body (enough to show the message
     // at once); the per-account message view returns it in full.
-    body: brief ? text.slice(0, 2500) : text, preview: text.slice(0, 160), hasBody: !!text,
+    body: brief ? text.slice(0, 1200) : text, preview: text.slice(0, 160), hasBody: !!text,
     source: c.cadence_day ? 'automation' : 'manual',
     // What rode along (recorded from Dec 2026; older rows have no record).
     attachments: Array.isArray(c.attachments) ? c.attachments : (c.attachments ? [] : null)
@@ -10195,9 +10195,20 @@ let days = parseInt(url.searchParams.get('days') || '30', 10);
 if (!isFinite(days) || days < 0) days = 30;
 if (days > 3650) days = 3650;
 const since = days ? new Date(Date.now() - days * 86400000).toISOString() : null;
+// Supabase answers at most 1,000 rows per request, so the feed is read in
+// pages (newest first) up to 5,000 events for the range.
+const readActivity = async function () {
+let out = [];
+for (let offset = 0; offset < 5000; offset += 1000) {
+const page = await pgSelect(env, 'user_activity', 'tenant_id=' + pgEq(user.tenant_id) + (since ? ('&created_at=gte.' + encodeURIComponent(since)) : '') + '&select=id,user_id,actor_name,actor_role,actor_office,account_id,customer_name,invoice_number,type,summary,created_at&order=created_at.desc,id.desc&limit=1000&offset=' + offset) || [];
+out = out.concat(page);
+if (page.length < 1000) break;
+}
+return out;
+};
 const [people, rows] = await Promise.all([
 pgSelect(env, 'users', 'tenant_id=' + pgEq(user.tenant_id) + '&select=id,email,full_name,role,office,status&order=id.asc'),
-pgSelect(env, 'user_activity', 'tenant_id=' + pgEq(user.tenant_id) + (since ? ('&created_at=gte.' + encodeURIComponent(since)) : '') + '&select=id,user_id,actor_name,actor_role,actor_office,account_id,customer_name,invoice_number,type,summary,created_at&order=created_at.desc&limit=1500')
+readActivity()
 ]);
 const peopleOut = (people || []).map(function (p) {
 return { id: p.id, name: p.full_name || p.email, email: p.email, role: p.role, office: p.office || null, status: p.status };
@@ -10264,8 +10275,8 @@ const user = await getSessionUser(request, env);
 if (!user) return json({ ok: false }, 401);
 const url = new URL(request.url);
 let limit = parseInt(url.searchParams.get('limit'), 10);
-if (!isFinite(limit) || limit < 1) limit = 1000;
-if (limit > 2000) limit = 2000;
+if (!isFinite(limit) || limit < 1) limit = 3000;
+if (limit > 5000) limit = 5000;
 // Newest messages first, then only the invoices they refer to - never the
 // whole invoice table. Visibility follows /api/accounts: an invoice outside
 // the user's office or businesses is not returned by the scoped lookup, so
@@ -10273,7 +10284,7 @@ if (limit > 2000) limit = 2000;
 const scope = accountScopeQuery(user);
 // A limited user sees a subset of the company's messages, so read extra rows
 // before scoping and trim to the limit afterwards.
-const readLimit = scope ? Math.min(limit * 3, 5000) : limit;
+const readLimit = scope ? Math.min(limit * 3, 9000) : limit;
 let rows = [];
 for (let offset = 0; offset < readLimit; offset += 1000) {
 const page = await pgSelect(env, 'invoice_comms',
