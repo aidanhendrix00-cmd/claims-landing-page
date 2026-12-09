@@ -2017,6 +2017,8 @@
   .hist-kv{background:var(--panel-soft,#F7F5EF);border:1px solid var(--line);border-radius:10px;padding:9px 12px;}
   .hist-kv .k{font-family:var(--font-mono);font-size:10px;letter-spacing:0.06em;text-transform:uppercase;color:var(--slate-soft);}
   .hist-kv .v{font-size:13.5px;font-weight:600;color:var(--ink);margin-top:3px;word-break:break-word;}
+  .hist-kv .hist-note{font-family:var(--font-mono);font-size:10px;font-weight:500;letter-spacing:0.05em;text-transform:uppercase;color:#2F7A68;margin:1px 0 5px;display:flex;align-items:center;gap:6px;}
+  .hist-kv .hist-note::before{content:'';flex:none;width:6px;height:6px;border-radius:50%;background:#5FB39B;}
   .hist-kv .v.muted{color:var(--slate-soft);font-weight:400;}
   /* Editable tiles look exactly like the others until you click them. */
   .hist-kv.editable{cursor:pointer;position:relative;transition:border-color .12s ease,box-shadow .12s ease;}
@@ -9196,7 +9198,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
       (claimsOps() ? tile('Claim status', inv.claimStatus ? hEsc(CLAIM_STATUS_LABELS[inv.claimStatus] || inv.claimStatus) : 'Not set', inv.claimStatus ? '' : 'muted', 'claimStatus') : '') +
       (claimsOps() ? tile('Sensitive customer', isSensitive(inv) ? ('Yes' + (inv.sensitiveScope === 'customer' ? ' · all invoices' : ' · this invoice') + (inv.sensitiveBy ? '<div style="font-weight:400;font-size:12px;">by ' + hEsc(inv.sensitiveBy) + '</div>' : '')) : 'No', isSensitive(inv) ? '' : 'muted', 'sensitive') : '') +
       tile('Escalated', a.escalated ? ('Yes' + (a.notifiedName ? (' · ' + hEsc(a.notifiedName)) : '')) : 'No', a.escalated ? '' : 'muted', 'escalated') +
-      tile('Last response', (a.responded && a.responded !== 'none' && a.responseSummary) ? ((a.responseKind === 'statement' ? '<div style="margin-bottom:4px;"><span class="badge stmt-reply">Reply to account statement outreach</span></div>' : '') + hEsc(a.responseSummary)) : 'None yet', (a.responded && a.responded !== 'none' && a.responseSummary) ? '' : 'muted', 'responseSummary');
+      tile('Last response', (a.responded && a.responded !== 'none' && a.responseSummary) ? ((a.responseKind === 'statement' ? '<div class="hist-note stmt" title="This reply came in on the account statement thread (Outreach via Accounts)">Reply to account statement outreach</div>' : '') + hEsc(a.responseSummary)) : 'None yet', (a.responded && a.responded !== 'none' && a.responseSummary) ? '' : 'muted', 'responseSummary');
     (function(){ const el = document.getElementById('hist-unapplied'); if (el) el.innerHTML = claimsOps() ? unappliedListHTML(a.customerName || (inv && inv.name)) : ''; })();
 
     const tl = data.timeline || [];
