@@ -1532,6 +1532,9 @@
   .act-person .last{font-size:11px;color:var(--slate-soft);margin-top:8px;}
   .act-person.auto{background:#FBF7EE;}
   .act-feed-count{font-family:var(--font-mono);font-size:11px;color:var(--slate-soft);margin-left:10px;}
+  .act-invs{font-family:var(--font-mono);font-size:11px;color:var(--slate-soft);line-height:1.5;max-width:260px;}
+  .act-invs .linkish{font-family:var(--font-mono);font-size:11px;padding:0 0 0 2px;}
+  .act-batch{font-family:var(--font-mono);font-size:10px;color:var(--slate-soft);margin-left:4px;}
   .act-type{display:inline-block;font-family:var(--font-mono);font-size:10px;letter-spacing:0.04em;text-transform:uppercase;padding:2px 7px;border-radius:4px;background:#EEE9DC;color:#5B5343;white-space:nowrap;}
   .act-type.followup{background:#E3ECFA;color:#1F4E9C;} .act-type.demand{background:#FBE9D8;color:#8A4B18;} .act-type.noil{background:#FADBD8;color:#8A1C13;}
   .act-type.response{background:#E6F0EC;color:#1F5346;} .act-type.payment{background:#DFEEE9;color:#1F5346;} .act-type.document{background:#ECE6FB;color:#4B2FA8;}
@@ -9526,6 +9529,13 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
     return e.type === sel;
   }
   function actPersonKey(e){ return e.role === 'automation' ? 'auto' : (e.userId !== null && e.userId !== undefined ? String(e.userId) : ('n:' + (e.actor || ''))); }
+  function actToggleInvoices(gi, btn){
+    const box = document.getElementById('act-invs-' + gi); if(!box) return;
+    const more = box.querySelector('.more'); if(!more) return;
+    const open = more.style.display !== 'none';
+    more.style.display = open ? 'none' : 'inline';
+    btn.textContent = open ? ('\u2026 +' + more.textContent.split(',').length + ' more') : 'Show fewer';
+  }
 
   function renderActivityView(){
     const wrap = document.getElementById('act-feed');
@@ -9583,21 +9593,47 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
         '<div class="last">' + (s.last ? ('Last activity ' + hEsc(hDateTime(new Date(s.last).toISOString()))) : 'No activity in this range') + '</div></div>';
     }).join('');
 
-    document.getElementById('act-feed-count').textContent = rows.length ? (rows.length + ' event' + (rows.length === 1 ? '' : 's') + (rows.length > 500 ? ' (showing 500)' : '')) : '';
     const navc = document.getElementById('nav-count-activity');
     if(navc) navc.textContent = inRange.length ? String(inRange.length) : '';
     if(!rows.length){
+      document.getElementById('act-feed-count').textContent = '';
       wrap.innerHTML = '<div class="empty">No activity matches these filters yet. Follow-ups, letters, responses, payments, uploads and edits appear here the moment someone on the team makes them.</div>';
       return;
     }
+    // One send from the Accounts tab is logged once per invoice it covered.
+    // Those land in the feed as one row for the customer, with the invoice
+    // numbers listed under the name, rather than one row per invoice.
+    const grouped = [];
+    const groupIdx = {};
+    rows.forEach(function(e){
+      const batch = /^Outreach via Accounts/i.test(String(e.summary || '')) && e.customer;
+      if(batch){
+        const k = actPersonKey(e) + '|' + e.type + '|' + e.customer + '|' + String(e.at || '').slice(0, 16) + '|' + String(e.summary || '');
+        if(groupIdx[k] !== undefined){ grouped[groupIdx[k]].items.push(e); return; }
+        groupIdx[k] = grouped.length;
+      }
+      grouped.push({ first: e, items: [e] });
+    });
+    const shown = grouped.slice(0, 500);
+    document.getElementById('act-feed-count').textContent = rows.length ? (rows.length + ' event' + (rows.length === 1 ? '' : 's') + (grouped.length !== rows.length ? ' · ' + grouped.length + ' rows' : '') + (grouped.length > 500 ? ' (showing 500)' : '')) : '';
     wrap.innerHTML = '<table class="log"><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Account</th><th>Details</th></tr></thead><tbody>' +
-      rows.slice(0, 500).map(function(e){
+      shown.map(function(g, gi){
+        const e = g.first;
         const idNum = (e.accountId !== null && e.accountId !== undefined && String(e.accountId).match(/^[0-9]+$/)) ? Number(e.accountId) : e.accountId;
         const known = idNum !== null && idNum !== undefined && !!findInv(idNum);
         const isAuto = e.role === 'automation';
         const who = '<span class="act-who' + (isAuto ? ' auto' : '') + '">' + hEsc(e.actor || (isAuto ? ACT_AUTOMATION : 'Team member')) +
           (isAuto ? '' : '<span class="sub">' + hEsc([(ACT_ROLE_LABELS[e.role] || e.role || ''), e.office ? (OFFICE_LABELS[e.office] || e.office) : ''].filter(Boolean).join(' · ')) + '</span>') + '</span>';
-        const acct = e.customer ? ('<div>' + acctLink(e.accountId, e.customer) + '</div><div style="font-family:var(--font-mono);font-size:11px;color:var(--slate-soft);">' + hEsc(e.invoiceNumber || '') + '</div>' +
+        let invs;
+        if(g.items.length > 1){
+          const nums = g.items.map(function(x){ return String(x.invoiceNumber || ''); }).filter(Boolean);
+          const head = nums.slice(0, 3), rest = nums.slice(3);
+          invs = '<div class="act-invs" id="act-invs-' + gi + '"><span class="shown">' + hEsc(head.join(', ')) + (rest.length ? ', ' : '') + '</span>' +
+            (rest.length ? '<span class="more" style="display:none;">' + hEsc(rest.join(', ')) + '</span><button type="button" class="linkish" onclick="actToggleInvoices(' + gi + ', this)">\u2026 +' + rest.length + ' more</button>' : '') + '</div>';
+        } else {
+          invs = '<div style="font-family:var(--font-mono);font-size:11px;color:var(--slate-soft);">' + hEsc(e.invoiceNumber || '') + '</div>';
+        }
+        const acct = e.customer ? ('<div>' + acctLink(e.accountId, e.customer) + (g.items.length > 1 ? ' <span class="act-batch">' + g.items.length + ' invoices</span>' : '') + '</div>' + invs +
           (known ? '<span class="hist-link" onclick="openAccountHistory(' + Number(idNum) + ')">View history</span>' : '')) : '<span style="color:var(--slate-soft);">—</span>';
         return '<tr><td style="white-space:nowrap;">' + hEsc(hDateTime(e.at)) + '</td><td>' + who + '</td><td><span class="act-type ' + hEsc(e.type || '') + '">' + hEsc(ACT_TYPE_LABELS[e.type] || e.type || 'Activity') + '</span></td><td class="act-acct">' + acct + '</td><td class="act-detail">' + hEsc(e.summary || '') + '</td></tr>';
       }).join('') + '</tbody></table>';
