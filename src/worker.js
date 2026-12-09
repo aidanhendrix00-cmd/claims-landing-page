@@ -6194,6 +6194,23 @@ const prefs = (pbody.QueryResponse && pbody.QueryResponse.Preferences && pbody.Q
 r.preferencesCustomFields = JSON.stringify((prefs.SalesFormsPrefs && prefs.SalesFormsPrefs.CustomField) || null).slice(0, 1500);
 }
 } catch (e) { r.restError = String(e && e.message || e).slice(0, 300); }
+// ?cdc=<days>: does the change feed honour include=enhancedAllCustomFields?
+// Both shapes are read so the plain feed is confirmed unaffected.
+const cdcDays = Math.min(30, parseInt(url.searchParams.get('cdc'), 10) || 0);
+if (cdcDays > 0) {
+try {
+const token = await qboAccessToken(env, conn);
+const since = new Date(Date.now() - cdcDays * 86400000).toISOString();
+const tallyOf = function (data) { const groups = (data.CDCResponse && data.CDCResponse[0] && data.CDCResponse[0].QueryResponse) || []; let n = 0; const names = {}; for (const g of groups) for (const inv of (g.Invoice || [])) { n++; (inv.CustomField || []).forEach(function (f) { const k = (f.DefinitionId || '?') + ' ' + (f.Name || '?'); names[k] = (names[k] || 0) + (f.StringValue == null ? 0 : 1); }); } return { invoices: n, fieldsWithValue: names }; };
+r.cdc = {};
+for (const variant of [{ key: 'plain', extra: '' }, { key: 'enhanced', extra: '&include=enhancedAllCustomFields' }]) {
+const q = qboApiBase(env) + '/v3/company/' + encodeURIComponent(conn.cfg.realmId) + '/cdc?entities=Invoice&changedSince=' + encodeURIComponent(since) + '&minorversion=' + QBO_MINOR_VERSION + variant.extra;
+const res = await fetch(q, { headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' } });
+const body = await res.json().catch(function () { return {}; });
+r.cdc[variant.key] = res.status === 200 ? tallyOf(body) : { status: res.status, error: JSON.stringify(body).slice(0, 300) };
+}
+} catch (e) { r.cdcError = String(e && e.message || e).slice(0, 300); }
+}
 out.connections.push(r);
 }
 return json(out);
