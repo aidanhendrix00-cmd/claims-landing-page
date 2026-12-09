@@ -6158,14 +6158,21 @@ if (parsed && parsed.errors) r.graphqlErrors = parsed.errors.map(function (e) { 
 } catch (e) { r.graphqlError = String(e && e.message || e).slice(0, 300); }
 // Three open invoices through REST at the current minor version: which
 // custom fields come back there, with their DefinitionIds?
+// Then the same query with include=enhancedAllCustomFields, which is how
+// Intuit returns QuickBooks Advanced ("enhanced") custom fields through
+// REST. ?doc=<invoice number> targets one specific invoice instead.
 try {
 const token = await qboAccessToken(env, conn);
-for (const mv of [QBO_MINOR_VERSION]) {
-const q = qboApiBase(env) + '/v3/company/' + encodeURIComponent(conn.cfg.realmId) + '/query?query=' + encodeURIComponent("select * from Invoice where Balance > '0' maxresults 3") + '&minorversion=' + mv;
+const doc = String(url.searchParams.get('doc') || '').replace(/[^0-9A-Za-z_-]/g, '').slice(0, 30);
+const sql = doc ? "select * from Invoice where DocNumber = '" + doc + "'" : "select * from Invoice where Balance > '0' maxresults 3";
+const shape = function (inv) { return { doc: inv.DocNumber, customFields: (inv.CustomField || []).map(function (f) { return { DefinitionId: f.DefinitionId, Name: f.Name, Type: f.Type, value: f.StringValue == null ? null : String(f.StringValue).slice(0, 40) }; }) }; };
+for (const variant of [{ key: 'restMinor' + QBO_MINOR_VERSION, extra: '' }, { key: 'restEnhanced', extra: '&include=enhancedAllCustomFields' }]) {
+const q = qboApiBase(env) + '/v3/company/' + encodeURIComponent(conn.cfg.realmId) + '/query?query=' + encodeURIComponent(sql) + '&minorversion=' + QBO_MINOR_VERSION + variant.extra;
 const res = await fetch(q, { headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' } });
 const body = await res.json().catch(function () { return {}; });
 const invs = (body.QueryResponse && body.QueryResponse.Invoice) || [];
-r['restMinor' + mv] = { status: res.status, invoices: invs.map(function (inv) { return { doc: inv.DocNumber, customFields: (inv.CustomField || []).map(function (f) { return { DefinitionId: f.DefinitionId, Name: f.Name, Type: f.Type, value: f.StringValue == null ? null : String(f.StringValue).slice(0, 40) }; }) }; }) };
+r[variant.key] = { status: res.status, invoices: invs.map(shape) };
+if (res.status !== 200) r[variant.key].error = JSON.stringify(body).slice(0, 300);
 }
 } catch (e) { r.restError = String(e && e.message || e).slice(0, 300); }
 out.connections.push(r);
