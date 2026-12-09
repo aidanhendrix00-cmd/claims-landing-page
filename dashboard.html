@@ -239,7 +239,7 @@
   .badge.baddebt{background:#3F3F3F;color:#fff;border:1px solid #2A2A2A;letter-spacing:0.04em;}
   .badge.credit{background:#EAF0FA;color:#2B4C7E;border:1px solid #CDDBF0;}
   /* A reply that came in on the account-statement thread (Outreach via Accounts). */
-  .badge.stmt-reply{background:#DFEEE9;color:#1F5F52;border:1px solid #9FD0C2;letter-spacing:0.03em;white-space:nowrap;}
+  .badge.stmt-reply{font-family:var(--font-body);font-size:10.5px;font-weight:600;letter-spacing:0;text-transform:none;background:#E6F2EC;color:#1F5F52;border:0;border-radius:999px;padding:3px 10px;white-space:nowrap;line-height:1.4;vertical-align:middle;}
   .chip.chip-sens.active{background:#5B2A86;border-color:#5B2A86;color:#fff;}
   .chip.chip-legal.active{background:#B42318;border-color:#912018;color:#fff;}
   .sens-box{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);margin:10px 0;font-size:13px;}
@@ -465,6 +465,9 @@
   table.sheet .amt{font-family:var(--font-mono);}
   table.sheet .resp-summary{white-space:normal;max-width:220px;font-size:11.5px;color:var(--slate);}
   .msg-lead{font-weight:600;color:var(--slate);margin-bottom:8px;padding-bottom:8px;border-bottom:1px solid var(--line);white-space:normal;}
+  .resp-earlier #resp-earlier{display:none;}
+  .resp-earlier.open #resp-earlier{display:block;}
+  .resp-earlier .btn-small{margin-top:4px;}
   .week-filter{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;}
   .week-filter .wf-label{font-family:var(--font-mono);font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--slate-soft);margin-right:2px;}
   .wf-box{display:inline-flex;align-items:center;gap:6px;padding:6px 11px;border:1px solid var(--line);border-radius:999px;background:#fff;font-size:12px;color:var(--slate);cursor:pointer;user-select:none;transition:border-color .15s ease,background .15s ease,color .15s ease,transform .15s ease;}
@@ -1981,8 +1984,8 @@
     <div class="drawer-head"><h3 id="resp-title">Response received</h3><button class="close" onclick="closeResponseSeen()">Close ×</button></div>
     <div class="drawer-sub" id="resp-sub"></div>
     <div id="resp-current"></div>
-    <div class="drawer-section" id="resp-earlier-wrap">
-      <h4>Earlier responses on this account <span id="resp-earlier-count" style="text-transform:none;font-weight:400;"></span></h4>
+    <div class="drawer-section resp-earlier" id="resp-earlier-wrap">
+      <button class="btn-small" type="button" onclick="togglePreviousResponses(this)">See previous responses (<span id="resp-earlier-count"></span>)</button>
       <div id="resp-earlier"></div>
     </div>
     <div class="drawer-actions">
@@ -8703,6 +8706,21 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
     document.querySelectorAll('.overlay').forEach(function(el){ obs.observe(el, { attributes: true, attributeFilter: ['class'], attributeOldValue: true }); });
   })();
   function selectResponse(i){ currentResponseIdx = i; renderResponseSeen(); }
+  // One card per reply, laid out the same way whether it is the latest or an
+  // earlier one: when it arrived (to the minute), what it answered, the job
+  // status, where it came from, then the email itself.
+  function responseCardHTML(kind, c){
+    return '<div class="msg-card">' +
+      '<div class="msg-head"><span class="msg-type">' + kind + '</span>' +
+      '<span class="msg-when">Received ' + hEsc(c.when || '') + '</span></div>' +
+      '<div class="msg-meta">' +
+        '<span>In response to</span><b>' + hEsc(c.inResponseTo || 'Follow-Up') + (c.viaStatement ? ' <span class="badge stmt-reply">Reply to account statement</span>' : '') + '</b>' +
+        '<span>Job status</span><b>' + hEsc(c.jobStatus || '—') + '</b>' +
+        '<span>Source</span><b>' + hEsc(c.source || '') + '</b>' +
+      '</div>' +
+      '<div class="msg-body">' + (c.lead ? '<div class="msg-lead">' + hEsc(c.lead) + '</div>' : '') + hEsc(c.text || '') + '</div>' +
+      '</div>';
+  }
   function renderResponseSeen(){
     const inv = findInv(currentResponseId);
     const list = currentResponses;
@@ -8711,34 +8729,36 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
     const earlierWrap = document.getElementById('resp-earlier-wrap');
     const earlier = document.getElementById('resp-earlier');
     const amount = inv ? inv.amount : (list[0] ? list[0].amount : 0);
-    sub.textContent = hMoney(amount) + ' \u00b7 ' + (list.length ? (list.length + ' response' + (list.length === 1 ? '' : 's') + ' on this account') : 'no responses on this account yet');
-    if(!list.length){
+    const msgs = replyMessagesFor(currentResponseId);   // every captured email, newest first
+    const total = Math.max(list.length, msgs.length);
+    sub.textContent = hMoney(amount) + ' · ' + (total ? (total + ' response' + (total === 1 ? '' : 's') + ' on this account') : 'no responses on this account yet');
+    if(!list.length && !msgs.length){
       cur.innerHTML = '<div class="msg-card"><div class="msg-body empty">Nothing has come back on this account yet. When the customer replies to a follow-up it will show here.</div></div>';
       earlierWrap.style.display = 'none';
       return;
     }
-    const r = list[Math.min(currentResponseIdx, list.length - 1)];
-    const others = list.filter((x, i) => i !== Math.min(currentResponseIdx, list.length - 1));
-    cur.innerHTML = '<div class="msg-card">' +
-      '<div class="msg-head"><span class="msg-type">' + (currentResponseIdx === 0 ? 'Most recent response' : 'Earlier response') + '</span>' +
-      '<span class="msg-when">Received ' + hEsc(r.receivedAt || '') + '</span></div>' +
-      '<div class="msg-meta">' +
-        '<span>In response to</span><b>' + hEsc(r.inResponseTo || 'Follow-Up') + (r.viaStatement ? ' <span class="badge stmt-reply">Reply to account statement</span>' : '') + '</b>' +
-        '<span>Job status</span><b>' + hEsc(STATUS_LABELS[r.jobStatus] || r.jobStatus || '\u2014') + '</b>' +
-        '<span>Source</span><b>' + hEsc(responseSourceLabel(r)) + '</b>' +
-      '</div>' +
-      (function(){ const m = replyMessageFor(r); return m
-        ? '<div class="msg-body">' + (m.lead ? '<div class="msg-lead">' + hEsc(m.lead) + '</div>' : '') + hEsc(m.text) + '</div>'
-        : '<div class="msg-body">' + hEsc(r.summary || '') + '</div>'; })() +
-      '</div>';
-    if(!others.length){ earlierWrap.style.display = 'none'; return; }
+    const r = list[0] || {};
+    const status = hEsc(STATUS_LABELS[r.jobStatus] || r.jobStatus || (inv && (STATUS_LABELS[inv.jobStatus] || inv.jobStatus)) || '—');
+    const cardFor = function(m, logged){
+      const viaStmt = logged ? !!logged.viaStatement : /^reply to account statement/i.test(m.lead || '');
+      const when = m && m.at ? hDateTime(m.at) : (logged ? logged.receivedAt : '');
+      return { when: when, inResponseTo: logged ? logged.inResponseTo : (viaStmt ? 'Account statement (Outreach via Accounts)' : 'Follow-Up'), viaStatement: viaStmt,
+        jobStatus: status, source: logged ? responseSourceLabel(logged) : 'Captured automatically from the reply', lead: m ? m.lead : '', text: m ? m.text : (logged ? logged.summary : '') };
+    };
+    const latest = msgs[0] || null;
+    cur.innerHTML = responseCardHTML('Most recent response', cardFor(latest, list[0] || null));
+    const previous = msgs.slice(1);
+    if(!previous.length){ earlierWrap.style.display = 'none'; return; }
     earlierWrap.style.display = '';
-    document.getElementById('resp-earlier-count').textContent = '(' + others.length + ')';
-    earlier.innerHTML = list.map((x, i) => i === Math.min(currentResponseIdx, list.length - 1) ? '' :
-      '<div class="msg-row" onclick="selectResponse(' + i + ')">' +
-        '<div class="l"><div class="t">' + hEsc(x.inResponseTo || 'Follow-Up') + '</div><div class="p">' + hEsc(x.summary || '') + '</div></div>' +
-        '<div class="r">' + hEsc(x.receivedAt || '') + '</div>' +
-      '</div>').join('');
+    earlierWrap.classList.remove('open');
+    document.getElementById('resp-earlier-count').textContent = previous.length;
+    earlier.innerHTML = previous.map(function(m){ return responseCardHTML('Previous response', cardFor(m, null)); }).join('');
+  }
+  function togglePreviousResponses(btn){
+    const wrap = document.getElementById('resp-earlier-wrap');
+    const open = wrap.classList.toggle('open');
+    const n = document.getElementById('resp-earlier-count').textContent;
+    btn.textContent = open ? 'Hide previous responses' : ('See previous responses (' + n + ')');
   }
 
   async function openMessagesSent(id){
