@@ -9715,6 +9715,20 @@ const sc = String((mb && mb.scope) || '');
 return mb && mb.provider === 'google' ? sc.indexOf('gmail.readonly') !== -1 || sc.indexOf('gmail.modify') !== -1 : sc.indexOf('Mail.Read') !== -1;
 }
 // The new part of a reply: quoted history and signatures stripped.
+// A reply note is: lead line ("Reply received from <who> - "<subject>" ..."),
+// an optional "Summary: ..." line, a blank line, then the email itself.
+function replyNoteParts(body) {
+const t = String(body || '').replace(/\r/g, '');
+const cut = t.indexOf('\n\n');
+const head = (cut !== -1 ? t.slice(0, cut) : t).split('\n');
+let lead = head[0] || '', summary = '';
+head.slice(1).forEach(function (l) { const m = l.match(/^Summary:\s*(.*)$/); if (m) summary = m[1].trim(); });
+if (lead.slice(-1) === ':') lead = lead.slice(0, -1);
+const text = (cut !== -1 ? t.slice(cut + 2) : '').replace(/^\s*\[image:[^\]]*\]\s*$/gim, '').replace(/\n{3,}/g, '\n\n').trim();
+const fm = lead.match(/\bfrom\s+(.+?)\s+-\s+"/) || lead.match(/\bfrom\s+(.+?)(?:\s+-\s+covers|$)/);
+const sender = fm ? fm[1].replace(/\s*<[^>]*>\s*/g, ' ').trim() : '';
+return { lead: lead, summary: summary, text: text, sender: sender, viaStatement: /^reply to account statement/i.test(lead) };
+}
 function replyBodyClean(text) {
 const lines = String(text || '').replace(/\r/g, '').split('\n');
 const out = [];
@@ -10364,7 +10378,19 @@ push(p.deposited_on ? (p.deposited_on + 'T12:00:00Z') : p.created_at, 'payment',
 docs.forEach(function (d) {
 push(d.created_at, 'document', 'Document added: ' + (d.doc_kind || 'File'), (d.doc_label ? (d.doc_label + ' - ') : '') + (d.file_name || ''), 'dashboard');
 });
+// A reply is one timeline line - who it came from, then its one-line
+// summary - not the whole email. The same reply recorded twice (two
+// mailboxes on the thread) is shown once.
+const seenReply = {};
 notes.forEach(function (n) {
+if (n.source === 'reply') {
+const r = replyNoteParts(n.body);
+const key = String(n.occurred_at || '').slice(0, 16) + '|' + r.text.slice(0, 400);
+if (seenReply[key]) return; seenReply[key] = true;
+const gist = r.summary || (r.text.replace(/\s+/g, ' ').slice(0, 180) + (r.text.length > 180 ? '\u2026' : ''));
+push(n.occurred_at, 'reply', (r.viaStatement ? 'Reply to account statement' : 'Reply received') + (r.sender ? ' from ' + r.sender : ''), gist, 'reply');
+return;
+}
 push(n.occurred_at, 'note', n.body || '', n.author_name ? ('by ' + n.author_name) : null, n.source || null);
 });
 timeline.sort(function (x, y) { return new Date(y.at).getTime() - new Date(x.at).getTime(); });
