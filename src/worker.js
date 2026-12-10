@@ -293,11 +293,13 @@ function tenantLogoMarkup(theme) {
     '}if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",place);else place();})();</script>';
   return css + js;
 }
-// Companies that only ever email customers from their own people's addresses:
-// a user without a connected mailbox (or a verified sending domain) cannot
-// send, and the cadence holds that user's sends instead of using ours.
+// Every company emails customers only from its own people's addresses: a user
+// without a connected mailbox (or a verified sending domain) cannot send, and
+// the cadence holds that user's sends instead of using a clAIms address. On
+// for everyone unless clAIms Ops switches a company off (settings
+// requireOwnSender: false).
 function requiresOwnSender(t) {
-  return tenantSettingsOf(t).requireOwnSender === true;
+  return tenantSettingsOf(t).requireOwnSender !== false;
 }
 // Whether emails mention the customer's unapplied payments / credit memos
 // (tenants.settings.creditInEmails). Off by default: payers asked about it.
@@ -10223,6 +10225,42 @@ invoiceNumber: r.invoice_number, type: r.type, summary: r.summary
 return json({ ok: true, days: days, automationActor: AUTOMATION_ACTOR, people: peopleOut, activity: activity });
 }
 
+// GET /api/team/access-check?userId=N[&compareUserId=M] - company admins only.
+// What one teammate's login can see, read through the same filter the
+// dashboard uses for them, so an admin can confirm an access limit before
+// (or after) a teammate reports what they see. With compareUserId, also the
+// invoices BOTH teammates can see - zero when their access is meant to split.
+async function handleTeamAccessCheck(request, env) {
+const user = await getSessionUser(request, env);
+if (!user) return json({ ok: false }, 401);
+if (user.role !== 'admin') return json({ ok: false, error: 'Admins only' }, 403);
+const url = new URL(request.url);
+const cols = '&select=id,customer_name,status,office';
+const describe = async function (id) {
+const t = await pgSelectOne(env, 'users', 'id=' + pgEq(id) + '&tenant_id=' + pgEq(user.tenant_id) + '&select=id,email,full_name,role,office,offices,departments,customer_scope');
+if (!t) return null;
+const rows = await pgSelectAllById(env, 'accounts', 'tenant_id=' + pgEq(user.tenant_id) + accountScopeQuery(t) + cols) || [];
+const byCustomer = {};
+rows.forEach(function (r) { const k = r.customer_name || '(no name)'; byCustomer[k] = (byCustomer[k] || 0) + 1; });
+const top = Object.keys(byCustomer).map(function (k) { return { customer: k, invoices: byCustomer[k] }; }).sort(function (a, b) { return b.invoices - a.invoices; }).slice(0, 15);
+return { user: { id: t.id, name: t.full_name, email: t.email, role: t.role, offices: userOffices(t), customerScope: t.customer_scope || null }, invoices: rows.length, open: rows.filter(function (r) { return r.status !== 'paid'; }).length, customers: Object.keys(byCustomer).length, topCustomers: top, _ids: rows };
+};
+const a = await describe(url.searchParams.get('userId'));
+if (!a) return json({ ok: false, error: 'User not found' }, 404);
+const out = { ok: true, sees: Object.assign({}, a, { _ids: undefined }) };
+const cmp = url.searchParams.get('compareUserId');
+if (cmp) {
+const b = await describe(cmp);
+if (!b) return json({ ok: false, error: 'Compare user not found' }, 404);
+const inB = {}; b._ids.forEach(function (r) { inB[String(r.id)] = true; });
+const both = a._ids.filter(function (r) { return inB[String(r.id)]; });
+const names = {}; both.forEach(function (r) { names[r.customer_name || '(no name)'] = true; });
+out.compare = Object.assign({}, b, { _ids: undefined });
+out.overlap = { invoices: both.length, customers: Object.keys(names).sort().slice(0, 40) };
+}
+return json(out);
+}
+
 // Everything that has ever happened on one account, in one call: the account
 // itself, every communication (cadence and manual), external activity pushed
 // by the CRM, payments, documents, notes, other invoices for the same
@@ -12547,7 +12585,8 @@ next.theme = t;
 }
 }
 if (body.requireOwnSender !== undefined) {
-if (body.requireOwnSender) next.requireOwnSender = true; else delete next.requireOwnSender;
+// On is the default, so only an explicit off is stored.
+if (body.requireOwnSender) delete next.requireOwnSender; else next.requireOwnSender = false;
 }
 patch.settings = Object.keys(next).length ? next : null;
 }
@@ -13880,6 +13919,9 @@ return handleAccounts(request, env, ctx);
 }
 if (url.pathname === '/api/team/activity' && request.method === 'GET') {
 return handleTeamActivity(request, env);
+}
+if (url.pathname === '/api/team/access-check' && request.method === 'GET') {
+return handleTeamAccessCheck(request, env);
 }
 if (url.pathname === '/api/team' && request.method === 'GET') {
 return handleTeamList(request, env);
