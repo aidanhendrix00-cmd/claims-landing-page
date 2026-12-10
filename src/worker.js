@@ -3372,6 +3372,13 @@ created_at: u.created_at,
 role: u.role,
 tenant_id: u.tenant_id,
 office: u.office,
+// The access limits set in Team settings. These were read from the users
+// table but never copied onto the session user, so every request made from
+// a live login was filtered by office only: a teammate's customer list and
+// multi-office / business limits did not apply (Revolve, Dec 10).
+offices: u.offices,
+departments: u.departments,
+customer_scope: u.customer_scope,
 user_status: u.status,
 email_verified: u.email_verified,
 tenant_slug: t.slug,
