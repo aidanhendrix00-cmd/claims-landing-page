@@ -645,6 +645,14 @@
   @keyframes pulse{0%,100%{opacity:0.35;}50%{opacity:1;}}
   .drawer-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap;}
   .err{color:var(--rust);font-size:11.5px;margin-top:8px;}
+  /* A refused send: a notice the person cannot miss, in the drawer where they
+     clicked. Amber when the fix is connecting their email, rust otherwise. */
+  .send-refused{display:block;margin-top:4px;padding:12px 14px;border-radius:10px;background:var(--rust-soft);border:1px solid #E7B5AE;color:var(--rust);font-size:12.5px;line-height:1.5;text-align:left;}
+  .send-refused.email{background:#FFF4E5;border-color:#F2C879;color:#7A4B00;}
+  .send-refused b{display:block;font-size:13px;margin-bottom:2px;}
+  .send-refused .sr-actions{margin-top:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;}
+  .send-refused .sr-actions .btn-small{background:#171717;color:#fff;border-color:#171717;text-decoration:none;}
+  .send-refused .sr-note{font-size:11.5px;opacity:.85;}
 
   .form-row{margin-bottom:12px;}
   .form-row label{display:block;font-size:11px;font-weight:600;color:var(--slate);margin-bottom:5px;text-transform:uppercase;letter-spacing:0.03em;}
@@ -8232,7 +8240,8 @@ Hard rules - these override everything above:
       const d = await r.json();
       if(!d || !d.ok){
         const needsEmail = !!(d && (d.code === 'connect_email' || d.needsReconnect));
-        err.innerHTML = '<b>Nothing was sent.</b> ' + hEsc((d && d.error) || 'The email could not be sent.') + (needsEmail ? ' <a class="btn-small" href="/account#email" style="margin-left:8px;text-decoration:none;">Connect my email</a>' : ''); err.style.display = 'block';
+        err.innerHTML = sendRefusedHTML((d && d.error) || 'The email could not be sent.', needsEmail); err.style.display = 'block';
+        try { err.scrollIntoView({ block: 'nearest' }); } catch(e) {}
         return;
       }
       // Reflect it on every invoice right away; the reload brings the server's copy.
@@ -11058,10 +11067,16 @@ Hard rules - these override everything above:
       showToast('The email could not be sent. Please try again.');
     });
   }
+  // The notice shown in a send drawer when the server refused to send. With
+  // needsEmail the fix is one click away, so the button opens My Account in a
+  // new tab and the draft stays where it is.
+  function sendRefusedHTML(msg, needsEmail){
+    return '<div class="send-refused' + (needsEmail ? ' email' : '') + '"><b>Nothing was sent.</b>' + hEsc(msg || 'The email could not be sent.') +
+      (needsEmail ? '<div class="sr-actions"><a class="btn-small" href="/account#email" target="_blank" rel="noopener">Connect my email</a><span class="sr-note">Opens in a new tab \u2014 your draft stays here.</span></div>' : '') + '</div>';
+  }
   function showSendRefused(msg, needsEmail){
     const errBox = document.getElementById('err'); if(!errBox) return;
-    errBox.innerHTML = '<b>Nothing was sent.</b> ' + hEsc(msg || '') +
-      (needsEmail ? ' <a class="btn-small" href="/account#email" style="margin-left:8px;text-decoration:none;">Connect my email</a>' : '');
+    errBox.innerHTML = sendRefusedHTML(msg, needsEmail);
     errBox.style.display = 'block';
     try { errBox.scrollIntoView({ block: 'nearest' }); } catch(e) {}
   }
