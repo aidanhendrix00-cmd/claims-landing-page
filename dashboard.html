@@ -645,10 +645,9 @@
   @keyframes pulse{0%,100%{opacity:0.35;}50%{opacity:1;}}
   .drawer-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap;}
   .err{color:var(--rust);font-size:11.5px;margin-top:8px;}
-  /* A refused send: a notice the person cannot miss, in the drawer where they
-     clicked. Amber when the fix is connecting their email, rust otherwise. */
+  /* A refused send: a red notice the person cannot miss, in the drawer where
+     they clicked - whatever the reason. */
   .send-refused{display:block;margin-top:4px;padding:12px 14px;border-radius:10px;background:var(--rust-soft);border:1px solid #E7B5AE;color:var(--rust);font-size:12.5px;line-height:1.5;text-align:left;}
-  .send-refused.email{background:#FFF4E5;border-color:#F2C879;color:#7A4B00;}
   .send-refused b{display:block;font-size:13px;margin-bottom:2px;}
   .send-refused .sr-actions{margin-top:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;}
   .send-refused .sr-actions .btn-small{background:#171717;color:#fff;border-color:#171717;text-decoration:none;}
@@ -11071,7 +11070,7 @@ Hard rules - these override everything above:
   // needsEmail the fix is one click away, so the button opens My Account in a
   // new tab and the draft stays where it is.
   function sendRefusedHTML(msg, needsEmail){
-    return '<div class="send-refused' + (needsEmail ? ' email' : '') + '"><b>Nothing was sent.</b>' + hEsc(msg || 'The email could not be sent.') +
+    return '<div class="send-refused"><b>Nothing was sent.</b>' + hEsc(msg || 'The email could not be sent.') +
       (needsEmail ? '<div class="sr-actions"><a class="btn-small" href="/account#email" target="_blank" rel="noopener">Connect my email</a><span class="sr-note">Opens in a new tab \u2014 your draft stays here.</span></div>' : '') + '</div>';
   }
   function showSendRefused(msg, needsEmail){
