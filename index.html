@@ -18,9 +18,9 @@
   @import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght,SOFT,WONK@9..144,400..700,0..100,0..1&family=Instrument+Sans:ital,wght@0,400..700;1,400..700&family=JetBrains+Mono:wght@400..700&display=swap');
 
   :root{
-    --ink:#171717; --ink-soft:#2B2A27; --gold:#C29B57; --gold-soft:#F3E9D8; --gold-line:#DCC393;
+    --ink:#171717; --ink-soft:#2B2A27; --gold:#C29B57; --gold-soft:#F3E9D8; --gold-line:#DCC393; --gold-text:#7F5F24; --gold-large:#A07A33;
     --paper:#F5F2EA; --panel:#FFFFFF;
-    --slate:#615D53; --slate-soft:#9C978A; --line:#E5E0D2;
+    --slate:#615D53; --slate-soft:#6E685C; --line:#E5E0D2;
     --teal:#2F7A6B; --teal-soft:#DFEEE9;
     --burgundy:#6E3B3B;
     --font-display:'Fraunces','Playfair Display',Georgia,serif;
@@ -69,10 +69,10 @@
 
   /* ---------- Hero ---------- */
   .hero{padding:76px 0 60px;}
-  .eyebrow{font-family:var(--font-mono);font-size:11.5px;font-weight:600;letter-spacing:0.12em;color:var(--gold);text-transform:uppercase;margin-bottom:18px;display:flex;align-items:center;gap:10px;}
+  .eyebrow{font-family:var(--font-mono);font-size:11.5px;font-weight:600;letter-spacing:0.12em;color:var(--gold-text);text-transform:uppercase;margin-bottom:18px;display:flex;align-items:center;gap:10px;}
   .eyebrow::before{content:'';width:26px;height:1.5px;background:var(--gold);}
   h1{font-family:var(--font-display);font-size:44px;line-height:1.16;font-weight:600;letter-spacing:-0.01em;margin:0 0 20px;max-width:760px;}
-  h1 em{font-style:normal;color:var(--gold);}
+  h1 em{font-style:normal;color:var(--gold-large);}
   .hero-sub{font-size:17px;line-height:1.6;color:var(--slate);max-width:600px;margin:0 0 48px;}
 
   /* ---------- Calculator ---------- */
@@ -82,7 +82,7 @@
     box-shadow:0 30px 70px -30px rgba(23,23,23,0.22);
   }
   .calc-inputs{padding:44px 44px 44px 48px;border-right:1px solid var(--line);}
-  .calc-inputs h3{font-family:var(--font-display);font-weight:600;font-size:16px;margin:0 0 28px;letter-spacing:0.01em;}
+  .calc-inputs h3,.calc-inputs h2{font-family:var(--font-display);font-weight:600;font-size:16px;margin:0 0 28px;letter-spacing:0.01em;}
   .field{margin-bottom:26px;}
   .field label{display:flex;justify-content:space-between;align-items:baseline;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:var(--slate);margin-bottom:9px;}
   .field label .val{font-family:var(--font-mono);font-size:13px;color:var(--ink);font-weight:600;text-transform:none;letter-spacing:0;}
@@ -91,12 +91,12 @@
     border:none;border-bottom:2px solid var(--line);padding:6px 2px 10px;background:transparent;
     transition:border-color .15s ease;
   }
-  .field input[type="text"]:focus{outline:none;border-bottom-color:var(--gold);}
+  .field input[type="text"]:focus{outline:2px solid var(--teal);outline-offset:2px;border-bottom-color:var(--gold);}
   .field .prefix-row{display:flex;align-items:baseline;gap:6px;}
   .field .prefix-row span{font-family:var(--font-mono);font-size:20px;color:var(--slate-soft);}
   input[type="range"]{
     width:100%;-webkit-appearance:none;appearance:none;height:6px;border-radius:4px;
-    background:linear-gradient(90deg, var(--teal-soft), var(--gold-soft));outline:none;
+    background:linear-gradient(90deg, var(--teal-soft), var(--gold-soft));
   }
   input[type="range"]::-webkit-slider-thumb{
     -webkit-appearance:none;appearance:none;width:20px;height:20px;border-radius:50%;
@@ -136,7 +136,7 @@
   .features{padding:90px 0 40px;}
   .features-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:22px;}
   .feature-card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:28px 26px;}
-  .feature-icon{width:38px;height:38px;border-radius:10px;background:var(--gold-soft);color:var(--gold);
+  .feature-icon{width:38px;height:38px;border-radius:10px;background:var(--gold-soft);color:var(--gold-text);
     display:flex;align-items:center;justify-content:center;font-family:var(--font-display);font-weight:700;font-size:16px;margin-bottom:18px;}
   .feature-card h3{font-family:var(--font-display);font-weight:600;font-size:16px;margin:0 0 9px;}
   .feature-card p{font-size:13px;color:var(--slate);line-height:1.6;margin:0;}
@@ -146,7 +146,7 @@
   .steps-row{display:grid;grid-template-columns:repeat(4,1fr);gap:20px;}
   .step-card{position:relative;padding:30px 22px 24px;background:var(--panel);border:1px solid var(--line);border-radius:16px;}
   .step-num{
-    font-family:var(--font-mono);font-size:12px;font-weight:700;color:var(--gold);
+    font-family:var(--font-mono);font-size:12px;font-weight:700;color:var(--gold-text);
     border:1.5px solid var(--gold-line);border-radius:50%;width:30px;height:30px;
     display:flex;align-items:center;justify-content:center;margin-bottom:16px;
   }
@@ -215,7 +215,7 @@
     font-family:var(--font-display);font-weight:600;font-size:14px;text-align:left;padding:18px 20px;
     background:var(--ink);color:#fff;
   }
-  table.compare-table th.hi{color:var(--gold);}
+  table.compare-table th.hi{color:var(--gold-text);}
   table.compare-table th:first-child{width:34%;}
   table.compare-table td{padding:15px 20px;border-bottom:1px solid var(--line);color:var(--ink);}
   table.compare-table tr:last-child td{border-bottom:none;}
@@ -226,7 +226,7 @@
 
   .peer-tables{display:grid;grid-template-columns:1fr 1fr;gap:24px;}
   .peer-card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:26px 26px 10px;}
-  .peer-card h4{font-family:var(--font-display);font-weight:600;font-size:15px;margin:0 0 4px;}
+  .peer-card h4,.peer-card h3{font-family:var(--font-display);font-weight:600;font-size:15px;margin:0 0 4px;}
   .peer-card .peer-sub{font-size:11.5px;color:var(--slate-soft);margin-bottom:16px;}
   .peer-row{display:flex;justify-content:space-between;gap:12px;padding:11px 0;border-top:1px solid var(--line);font-size:13px;}
   .peer-row .pname{color:var(--ink);font-weight:600;}
@@ -245,7 +245,7 @@
     width:100%;font-family:var(--font-body);font-size:14px;color:var(--ink);border:1.5px solid var(--line);
     border-radius:8px;padding:11px 13px;background:#FBFAF6;transition:border-color .15s ease;
   }
-  .contact-card input:focus, .contact-card select:focus, .contact-card textarea:focus{outline:none;border-color:var(--gold);}
+  .contact-card input:focus, .contact-card select:focus, .contact-card textarea:focus{outline:2px solid var(--teal);outline-offset:2px;border-color:var(--gold);}
   .contact-card textarea{min-height:80px;resize:vertical;font-family:var(--font-body);}
   .contact-submit{width:100%;justify-content:center;margin-top:6px;border:none;}
   .contact-note{font-size:11.5px;color:var(--slate-soft);text-align:center;margin-top:14px;line-height:1.5;}
@@ -253,7 +253,7 @@
   /* ---------- FAQ ---------- */
   .faq{padding:90px 0 100px;}
   .faq-grid{display:grid;grid-template-columns:1fr 1fr;gap:36px 48px;max-width:920px;margin:0 auto;}
-  .faq-item h4{font-family:var(--font-display);font-weight:600;font-size:15px;margin:0 0 8px;}
+  .faq-item h4,.faq-item h3{font-family:var(--font-display);font-weight:600;font-size:15px;margin:0 0 8px;}
   .faq-item p{font-size:13.5px;color:var(--slate);line-height:1.6;margin:0;}
 
   /* ---------- Footer ---------- */
@@ -297,22 +297,22 @@
     width:100%;max-width:400px;background:var(--panel);border:1px solid var(--line);border-radius:18px;
     padding:44px 40px;box-shadow:0 30px 70px -30px rgba(23,23,23,0.2);
   }
-  .auth-eyebrow{font-family:var(--font-mono);font-size:11px;font-weight:600;letter-spacing:0.1em;color:var(--gold);text-transform:uppercase;margin-bottom:10px;text-align:center;}
+  .auth-eyebrow{font-family:var(--font-mono);font-size:11px;font-weight:600;letter-spacing:0.1em;color:var(--gold-text);text-transform:uppercase;margin-bottom:10px;text-align:center;}
   .auth-card h1{font-family:var(--font-display);font-weight:600;font-size:26px;margin:0 0 8px;text-align:center;letter-spacing:-0.01em;}
   .auth-sub{font-size:13px;color:var(--slate);text-align:center;margin:0 0 30px;line-height:1.5;}
 
   .auth-field{margin-bottom:20px;}
   .auth-field label{display:flex;justify-content:space-between;align-items:baseline;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:var(--slate);margin-bottom:8px;}
-  .auth-field label a{font-family:var(--font-body);font-size:12px;font-weight:500;text-transform:none;letter-spacing:0;color:var(--gold);text-decoration:none;}
+  .auth-field label a{font-family:var(--font-body);font-size:12px;font-weight:500;text-transform:none;letter-spacing:0;color:var(--gold-text);text-decoration:underline;}
   .auth-field label a:hover{text-decoration:underline;}
   .auth-field input{
     width:100%;font-family:var(--font-body);font-size:14px;color:var(--ink);
     border:1.5px solid var(--line);border-radius:9px;padding:11px 13px;background:#FBFAF6;
     transition:border-color .15s ease;
   }
-  .auth-field input:focus{outline:none;border-color:var(--gold);}
+  .auth-field input:focus{outline:2px solid var(--teal);outline-offset:2px;border-color:var(--gold);}
   .auth-field select{width:100%;font-family:var(--font-body);font-size:14px;color:var(--ink);border:1.5px solid var(--line);border-radius:9px;padding:11px 13px;background:#FBFAF6;}
-  .auth-field select:focus{outline:none;border-color:var(--gold);}
+  .auth-field select:focus{outline:2px solid var(--teal);outline-offset:2px;border-color:var(--gold);}
   .auth-note.show{color:var(--ink-soft);}
   #signupNote:empty{display:none;}
 
@@ -430,7 +430,7 @@
   .feature-card::before{content:'';position:absolute;inset:0 auto auto 0;width:100%;height:3px;background:linear-gradient(90deg,var(--gold),var(--teal));transform:scaleX(0);transform-origin:left;transition:transform .5s var(--ease-out);}
   .feature-card:hover::before{transform:scaleX(1);}
   .feature-icon{transition:transform .5s var(--ease-spring),background .3s ease,color .3s ease;}
-  .feature-card:hover .feature-icon{transform:rotate(-8deg) scale(1.08);background:var(--gold);color:#fff;}
+  .feature-card:hover .feature-icon{transform:rotate(-8deg) scale(1.08);background:var(--gold-text);color:#fff;}
   .step-num{transition:transform .5s var(--ease-spring),background .3s ease;}
   .step-card:hover .step-num{transform:scale(1.12) rotate(6deg);}
   .tier{position:relative;}
@@ -446,13 +446,16 @@
   .compare-table tbody tr:hover{background:rgba(194,155,87,.07);}
   .faq-item{transition:transform .35s var(--ease-out);}
   .faq-item:hover{transform:translateX(4px);}
-  .faq-item h4{position:relative;padding-left:16px;}
-  .faq-item h4::before{content:'';position:absolute;left:0;top:.35em;width:6px;height:6px;border-radius:50%;background:var(--gold);box-shadow:0 0 0 3px var(--gold-soft);}
+  .faq-item h4,.faq-item h3{position:relative;padding-left:16px;}
+  .faq-item h4::before,.faq-item h3::before{content:'';position:absolute;left:0;top:.35em;width:6px;height:6px;border-radius:50%;background:var(--gold);box-shadow:0 0 0 3px var(--gold-soft);}
   footer{position:relative;overflow:hidden;}
   footer::before{content:'';position:absolute;inset:0 0 auto 0;height:1px;background:linear-gradient(90deg,transparent,var(--gold),transparent);}
   .login-overlay.open .auth-card{animation:calcIn .6s var(--ease-out) both;}
   ::selection{background:var(--gold-soft);color:var(--ink);}
   :focus-visible{outline:2px solid var(--teal);outline-offset:3px;border-radius:4px;}
+  input[type="range"]:focus-visible{outline:2px solid var(--teal);outline-offset:4px;}
+  .skip-link{position:absolute;left:12px;top:-60px;z-index:100000;background:var(--ink);color:#fff;padding:10px 14px;border-radius:8px;font-weight:600;text-decoration:none;}
+  .skip-link:focus{top:12px;}
   @media (max-width:860px){h1{font-size:38px;}}
   @media (prefers-reduced-motion:reduce){
     *,*::before,*::after{animation-duration:.001ms!important;animation-delay:0ms!important;transition-duration:.001ms!important;scroll-behavior:auto!important;}
@@ -461,8 +464,9 @@
 </style>
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to main content</a>
 
-<div class="login-overlay" id="loginOverlay">
+<div class="login-overlay" id="loginOverlay" aria-labelledby="loginHeading">
   <div class="login-overlay-header">
     <div class="wrap" style="display:flex;align-items:center;justify-content:space-between;">
       <div class="brand" id="authLogoContainer" style="cursor:default;"></div>
@@ -474,7 +478,7 @@
 
       <div id="loginView">
         <div class="auth-eyebrow">Client Login</div>
-        <h1>Welcome back</h1>
+        <h1 id="loginHeading">Welcome back</h1>
         <p class="auth-sub">Log in to your clAIms account.</p>
 
         <div class="auth-field">
@@ -487,7 +491,7 @@
         </div>
 
         <button class="btn-auth" onclick="submitAuthLogin()">Log In</button>
-        <div class="auth-note" id="loginNote">
+        <div class="auth-note" id="loginNote" aria-live="polite">
           Use the email and password from your clAIms account. Trouble signing in? <a href="#" onclick="goToContactFromAuth(event)">Contact our team</a> and we'll get you sorted out.
         </div>
 
@@ -510,7 +514,7 @@
         </label>
 
         <button class="btn-auth" onclick="submitAuthMfa()">Verify &amp; log in</button>
-        <div class="auth-note" id="mfaNote">Didn't get it? Check spam, or <a href="#" onclick="showAuthLogin(event)">log in again</a> to get a new code.</div>
+        <div class="auth-note" id="mfaNote" aria-live="polite">Didn't get it? Check spam, or <a href="#" onclick="showAuthLogin(event)">log in again</a> to get a new code.</div>
       </div>
 
       <div id="resetView">
@@ -525,7 +529,7 @@
         </div>
 
         <button class="btn-auth" onclick="submitAuthReset()">Send Reset Link</button>
-        <div class="auth-note" id="resetNote">
+        <div class="auth-note" id="resetNote" aria-live="polite">
           We'll email you a secure reset link that expires after 1 hour. Need a hand? <a href="#" onclick="goToContactFromAuth(event)">Reach out to our team</a>.
         </div>
       </div>
@@ -542,14 +546,14 @@
         </div>
 
         <button class="btn-auth" onclick="submitAuthMagic()">Email Me a Sign-In Link</button>
-        <div class="auth-note" id="magicNote"></div>
+        <div class="auth-note" id="magicNote" aria-live="polite"></div>
       </div>
 
     </div>
   </div>
 </div>
 
-<div class="login-overlay" id="signupOverlay">
+<div class="login-overlay" id="signupOverlay" aria-labelledby="signupHeading">
   <div class="login-overlay-header">
     <div class="wrap" style="display:flex;align-items:center;justify-content:space-between;">
       <div class="brand" id="signupLogoContainer" style="cursor:default;"></div>
@@ -559,7 +563,7 @@
   <div class="login-overlay-main">
     <div class="auth-card" style="max-width:460px;">
       <div class="auth-eyebrow">Create Account</div>
-      <h1>Get started with clAIms</h1>
+      <h1 id="signupHeading">Get started with clAIms</h1>
       <p class="auth-sub">Tell us about your company and the plan you have in mind. We&rsquo;ll confirm the details and get your dashboard set up.</p>
 
       <div id="signupFormFields">
@@ -641,17 +645,17 @@
         </div>
         <div class="auth-field" style="display:flex;align-items:flex-start;gap:9px;margin-bottom:6px;">
           <input type="checkbox" id="su-terms" style="width:auto;margin-top:3px;flex-shrink:0;">
-          <label style="text-transform:none;font-weight:400;font-size:12.5px;color:var(--slate);letter-spacing:0;">I agree to the <a href="/terms" target="_blank" style="color:var(--gold);font-weight:600;">Terms &amp; Conditions</a>, including the no-refund policy on payments already received.</label>
+          <label for="su-terms" style="text-transform:none;font-weight:400;font-size:12.5px;color:var(--slate);letter-spacing:0;">I agree to the <a href="/terms" target="_blank" style="color:var(--gold-text);font-weight:600;">Terms &amp; Conditions</a>, including the no-refund policy on payments already received.</label>
         </div>
         <button class="btn-auth" id="su-submit-btn" onclick="submitSignup()">Create Account</button>
       </div>
-      <div class="auth-note" id="signupNote"></div>
+      <div class="auth-note" id="signupNote" aria-live="polite"></div>
       <div class="auth-footer-link">Already have an account? <a href="#login" onclick="swapOverlay(event, '#login')">Log in</a></div>
     </div>
   </div>
 </div>
 
-<div class="login-overlay" id="demoOverlay">
+<div class="login-overlay" id="demoOverlay" aria-label="clAIms interactive demo">
   <div class="login-overlay-header">
     <div class="wrap" style="display:flex;align-items:center;justify-content:space-between;">
       <div class="brand" id="demoLogoContainer" style="cursor:default;"></div>
@@ -692,6 +696,7 @@
   </div>
 </header>
 
+<main id="main">
 <section class="hero">
   <div class="wrap">
     <div class="eyebrow">Collections ROI Calculator</div>
@@ -700,7 +705,7 @@
 
     <div class="calc">
       <div class="calc-inputs">
-        <h3>Your numbers</h3>
+        <h2>Your numbers</h2>
 
         <div class="field">
           <label>Annual Revenue (Credit Sales)</label>
@@ -954,7 +959,7 @@
 
     <div class="peer-tables">
       <div class="peer-card">
-        <h4>Field service &amp; job management software</h4>
+        <h3>Field service &amp; job management software</h3>
         <div class="peer-sub">Scheduling, dispatch &amp; job management — none of them automate collections</div>
         <div class="peer-row"><span class="pname">Jobber</span><span class="pprice">Scheduling &amp; invoicing</span></div>
         <div class="peer-row"><span class="pname">Housecall Pro</span><span class="pprice">Scheduling &amp; invoicing</span></div>
@@ -962,7 +967,7 @@
         <div class="peer-row"><span class="pname">Encircle / DASH <span style="opacity:.6;">(restoration)</span></span><span class="pprice">Field documentation</span></div>
       </div>
       <div class="peer-card">
-        <h4>AR &amp; collections automation</h4>
+        <h3>AR &amp; collections automation</h3>
         <div class="peer-sub">Generic invoice-chasing software — not built around how service work is billed</div>
         <div class="peer-row"><span class="pname">Chaser</span><span class="pprice">Invoice reminders</span></div>
         <div class="peer-row"><span class="pname">Upflow</span><span class="pprice">Invoice chasing &amp; payments</span></div>
@@ -982,19 +987,19 @@
     </div>
     <div class="faq-grid">
       <div class="faq-item">
-        <h4>What does the implementation fee actually cover?</h4>
+        <h3>What does the implementation fee actually cover?</h3>
         <p>Connecting your accounting and CRM systems (QuickBooks, Salesforce, NetSuite, Sage, and more), migrating your historical A/R, configuring your offices, departments, and follow-up cadence, and training your team. It's scoped work, not a generic setup charge.</p>
       </div>
       <div class="faq-item">
-        <h4>Is this a long-term contract?</h4>
+        <h3>Is this a long-term contract?</h3>
         <p>Starter and Growth are billed monthly with no long-term lock-in. Enterprise agreements are typically structured annually to match onboarding scope — details are confirmed before you sign anything.</p>
       </div>
       <div class="faq-item">
-        <h4>Is our data isolated from other businesses?</h4>
+        <h3>Is our data isolated from other businesses?</h3>
         <p>Yes. Every account is tenant-isolated at the database level — not just filtered in the app, enforced by the database itself. Your data is never visible to, or combined with, another company's.</p>
       </div>
       <div class="faq-item">
-        <h4>What if we outgrow our tier?</h4>
+        <h3>What if we outgrow our tier?</h3>
         <p>You move up whenever your AR volume calls for it. There's no penalty for growing — we'd rather you upgrade than feel boxed in.</p>
       </div>
     </div>
@@ -1038,6 +1043,7 @@
     </div>
   </div>
 </section>
+</main>
 
 <footer>
   <div class="wrap">
@@ -1164,16 +1170,35 @@
   };
   const DEFAULT_TITLE = 'clAIms \u2014 Pricing & ROI';
 
+  // Keyboard and screen-reader users: when a full-page overlay opens, focus
+  // moves into it and the page behind it is taken out of the tab order; when
+  // it closes, focus returns to whatever opened it.
+  let overlayReturnFocus = null;
+  function overlayOpened(id){
+    overlayReturnFocus = document.activeElement;
+    ['header','main','footer'].forEach(function(t){ document.querySelectorAll('body > ' + t).forEach(function(el){ el.setAttribute('inert',''); el.setAttribute('aria-hidden','true'); }); });
+    const ov = document.getElementById(id);
+    const target = ov.querySelector('h1') || ov.querySelector('[autofocus], input:not([type=hidden]), button');
+    if (target) { if (target.tagName === 'H1' && !target.hasAttribute('tabindex')) target.setAttribute('tabindex','-1'); setTimeout(function(){ target.focus(); }, 30); }
+  }
+  function overlayClosed(){
+    ['header','main','footer'].forEach(function(t){ document.querySelectorAll('body > ' + t).forEach(function(el){ el.removeAttribute('inert'); el.removeAttribute('aria-hidden'); }); });
+    if (overlayReturnFocus && document.contains(overlayReturnFocus)) { try { overlayReturnFocus.focus(); } catch(e) {} }
+    overlayReturnFocus = null;
+  }
   function showLoginOverlayVisually(){
     document.getElementById('loginOverlay').classList.add('open');
     document.body.style.overflow = 'hidden';
     document.title = OVERLAY_TITLES['#login'];
+    overlayOpened('loginOverlay');
   }
   function hideLoginOverlayVisually(){
+    const wasOpen = document.getElementById('loginOverlay').classList.contains('open');
     document.getElementById('loginOverlay').classList.remove('open');
     document.body.style.overflow = '';
     document.title = DEFAULT_TITLE;
     showAuthLogin();
+    if (wasOpen) overlayClosed();
   }
 
   let demoLoaded = false;
@@ -1198,11 +1223,14 @@
     document.body.style.overflow = 'hidden';
     document.title = OVERLAY_TITLES['#demo'];
     loadDemoIfNeeded();
+    overlayOpened('demoOverlay');
   }
   function hideDemoOverlayVisually(){
+    const wasOpen = document.getElementById('demoOverlay').classList.contains('open');
     document.getElementById('demoOverlay').classList.remove('open');
     document.body.style.overflow = '';
     document.title = DEFAULT_TITLE;
+    if (wasOpen) overlayClosed();
   }
   // The demo dashboard's own "Home" link asks the page to close the demo
   // (otherwise it would load the home page inside the demo frame, leaving the
@@ -1215,10 +1243,13 @@
     document.getElementById('signupOverlay').classList.add('open');
     document.body.style.overflow = 'hidden';
     document.title = OVERLAY_TITLES['#signup'];
+    overlayOpened('signupOverlay');
   }
   function hideSignupOverlayVisually(){
+    const wasOpen = document.getElementById('signupOverlay').classList.contains('open');
     document.getElementById('signupOverlay').classList.remove('open');
     document.body.style.overflow = '';
+    if (wasOpen) overlayClosed();
   }
 
   const OVERLAYS = {
