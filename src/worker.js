@@ -454,38 +454,47 @@ const HELP_WIDGET_HTML = '<style>' +
   '#clms-help-panel{position:fixed;bottom:92px;right:24px;width:320px;max-width:calc(100vw - 32px);background:#fff;border:1px solid #E5E0D2;border-radius:14px;box-shadow:0 24px 60px -20px rgba(23,23,23,0.35);z-index:99999;display:none;overflow:hidden;font-family:"Instrument Sans",Arial,sans-serif;}' +
   '#clms-help-panel.open{display:block;}' +
   '#clms-help-panel .chp-head{background:#171717;color:#fff;padding:14px 16px;display:flex;justify-content:space-between;align-items:flex-start;gap:8px;}' +
-  '#clms-help-panel .chp-head h4{margin:0;font-size:14px;font-weight:600;}' +
+  '#clms-help-panel .chp-head h2{margin:0;font-size:14px;font-weight:600;}' +
   '#clms-help-panel .chp-head span{display:block;font-size:10.5px;color:#DCC393;margin-top:3px;}' +
   '#clms-help-panel .chp-close{background:none;border:none;color:#D8D4C8;font-size:18px;cursor:pointer;line-height:1;padding:0;}' +
   '#clms-help-panel .chp-close:hover{color:#fff;}' +
   '#clms-help-panel .chp-body{padding:16px;}' +
   '#clms-help-panel input,#clms-help-panel textarea{width:100%;font-family:inherit;font-size:13px;color:#171717;border:1.5px solid #E5E0D2;border-radius:8px;padding:9px 11px;background:#FBFAF6;margin-bottom:10px;box-sizing:border-box;}' +
   '#clms-help-panel textarea{min-height:70px;resize:vertical;}' +
-  '#clms-help-panel input:focus,#clms-help-panel textarea:focus{outline:none;border-color:#C29B57;}' +
+  '#clms-help-panel input:focus,#clms-help-panel textarea:focus{outline:2px solid #2F7A6B;outline-offset:2px;border-color:#C29B57;}' +
+  '#clms-help-btn:focus-visible,#clms-help-panel .chp-close:focus-visible,#clms-help-panel button.chp-submit:focus-visible{outline:2px solid #2F7A6B;outline-offset:3px;}' +
   '#clms-help-panel button.chp-submit{width:100%;background:#171717;color:#fff;font-weight:600;font-size:13px;padding:10px;border:none;border-radius:8px;cursor:pointer;}' +
   '#clms-help-panel button.chp-submit:hover{opacity:.87;}' +
   '#clms-help-panel button.chp-submit:disabled{opacity:.6;cursor:default;}' +
   '#clms-help-panel .chp-note{font-size:11.5px;color:#615D53;margin-top:10px;line-height:1.5;}' +
+  '#clms-help-panel .chp-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;}' +
   '#clms-help-panel .chp-status{display:none;padding:12px 15px;font-size:12.5px;border-radius:8px;margin-top:4px;line-height:1.5;}' +
   '#clms-help-panel .chp-status.ok{display:block;background:#DFEEE9;color:#1E5245;}' +
   '#clms-help-panel .chp-status.err{display:block;background:#F7E2DF;color:#6E3B3B;}' +
   '@media (max-width:420px){#clms-help-btn{bottom:16px;right:16px;}#clms-help-panel{right:16px;bottom:80px;}}' +
   '</style>' +
-  '<button id="clms-help-btn" aria-label="Customer support and help" onclick="(function(){var p=document.getElementById(\'clms-help-panel\');p.classList.toggle(\'open\');})()">?</button>' +
-  '<div id="clms-help-panel">' +
-  '<div class="chp-head"><div><h4>Need help?</h4><span>We usually reply within one business day</span></div>' +
-  '<button class="chp-close" aria-label="Close" onclick="document.getElementById(\'clms-help-panel\').classList.remove(\'open\')">&times;</button></div>' +
+  '<button id="clms-help-btn" aria-label="Customer support and help" aria-haspopup="dialog" aria-expanded="false" aria-controls="clms-help-panel" onclick="clmsToggleHelp()">?</button>' +
+  '<div id="clms-help-panel" role="dialog" aria-modal="false" aria-labelledby="chp-title">' +
+  '<div class="chp-head"><div><h2 id="chp-title">Need help?</h2><span>We usually reply within one business day</span></div>' +
+  '<button class="chp-close" aria-label="Close help" onclick="clmsToggleHelp(false)">&times;</button></div>' +
   '<div class="chp-body">' +
   '<form id="clms-help-form" onsubmit="return clmsSubmitHelp(event)">' +
-  '<input type="text" id="chp-name" placeholder="Your name" autocomplete="name" required>' +
-  '<input type="email" id="chp-email" placeholder="Your email" autocomplete="email" required>' +
-  '<textarea id="chp-message" placeholder="How can we help?" required></textarea>' +
+  '<label for="chp-name" class="chp-sr">Your name</label><input type="text" id="chp-name" placeholder="Your name" autocomplete="name" required>' +
+  '<label for="chp-email" class="chp-sr">Your email</label><input type="email" id="chp-email" placeholder="Your email" autocomplete="email" required>' +
+  '<label for="chp-message" class="chp-sr">How can we help?</label><textarea id="chp-message" placeholder="How can we help?" required></textarea>' +
   '<button type="submit" class="chp-submit" id="chp-submit-btn">Send message</button>' +
   '</form>' +
-  '<div class="chp-status" id="chp-status"></div>' +
-  '<div class="chp-note">Or email us directly at <a href="mailto:info@claims-collection.net" style="color:#C29B57;font-weight:600;">info@claims-collection.net</a></div>' +
+  '<div class="chp-status" id="chp-status" role="status" aria-live="polite"></div>' +
+  '<div class="chp-note">Or email us directly at <a href="mailto:info@claims-collection.net" style="color:#7F5F24;font-weight:600;">info@claims-collection.net</a></div>' +
   '</div></div>' +
   '<script>' +
+  'function clmsToggleHelp(force){' +
+  'var p=document.getElementById("clms-help-panel"),b=document.getElementById("clms-help-btn");' +
+  'var open=(typeof force==="boolean")?force:!p.classList.contains("open");' +
+  'p.classList.toggle("open",open);b.setAttribute("aria-expanded",open?"true":"false");' +
+  'if(open){var f=document.getElementById("chp-name");if(f){setTimeout(function(){f.focus();},20);}}else{b.focus();}' +
+  '}' +
+  'document.addEventListener("keydown",function(e){if(e.key==="Escape"){var p=document.getElementById("clms-help-panel");if(p&&p.classList.contains("open")){clmsToggleHelp(false);}}});' +
   'function clmsSubmitHelp(e){' +
   'e.preventDefault();' +
   'var btn=document.getElementById("chp-submit-btn");' +
