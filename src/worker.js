@@ -10208,7 +10208,9 @@ summary: summary ? String(summary).slice(0, 600) : null
 async function handleTeamActivity(request, env) {
 const user = await getSessionUser(request, env);
 if (!user) return json({ ok: false }, 401);
-if (user.role !== 'admin') return json({ ok: false, error: 'Admins only' }, 403);
+// Admins and managers: a manager runs the team day to day and needs the same
+// view of who did what (Revolve, Dec 16). Team settings stay admin-only.
+if (user.role !== 'admin' && user.role !== 'manager') return json({ ok: false, error: 'Admins and managers only' }, 403);
 const url = new URL(request.url);
 let days = parseInt(url.searchParams.get('days') || '30', 10);
 if (!isFinite(days) || days < 0) days = 30;
