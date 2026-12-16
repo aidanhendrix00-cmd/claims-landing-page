@@ -13270,7 +13270,11 @@ return json({ ok: false, error: msg }, 502);
 }
 const text = cleanDraftText((data.content || []).map(function (b) { return b.type === 'text' ? b.text : ''; }).filter(Boolean).join('\n'));
 if (!text) return json({ ok: false, error: 'No draft returned' }, 502);
-return json({ ok: true, text: text, model: model });
+// A draft that ran out of room is cut mid-sentence (or mid-table). Say so,
+// so the dashboard can refuse it instead of putting it in front of a customer.
+const truncated = data.stop_reason === 'max_tokens';
+if (truncated) console.warn('ai-draft truncated', model, maxTokens, body.draftType || '');
+return json({ ok: true, text: text, model: model, truncated: truncated });
 } catch (e) { console.error('ai-draft exception', model, String(e)); return json({ ok: false, error: 'AI request failed' }, 502); }
 }
 
