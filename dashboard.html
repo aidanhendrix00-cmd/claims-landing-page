@@ -7906,10 +7906,40 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     const when = day ? (ago === 0 ? 'today' : ago === 1 ? 'yesterday' : ago + ' days ago, on ' + fmtDate(day)) : 'recently';
     return `\n- CUSTOMER'S LAST REPLY (${when}${scope === 'statement' && r.invoiceNumber ? ', about invoice ' + r.invoiceNumber : ''}): "${String(r.responseSummary).replace(/\s+/g, ' ').slice(0, 600)}". Today is ${fmtDate(localDay())}. Build this email around that reply - acknowledge specifically what they said in the first sentence or two. If they gave a payment date or week that has now passed, ask politely whether the payment went out. If that date is still ahead, say you will look for it then and keep the ask light. If they asked for something (W-9, PO, lien waiver, portal upload, an invoice copy), confirm it is attached or being sent, or ask exactly what they need. If they disputed something, acknowledge it and ask what would resolve it. Never ignore the reply and never send a generic reminder.`;
   }
+  // The invoice list on a statement email is built here, from the data, and
+  // dropped into the draft where the AI leaves the marker: with 60+ invoices
+  // an AI-written list ran past its length limit and a customer received a
+  // table cut off mid-row (Revolve, Dec 16). The AI writes prose only.
+  const STMT_LIST_MARKER = '[[INVOICE LIST]]';
+  function statementInvoiceLines(invoices){
+    const sm = statementSummary(invoices);
+    const money = function(n){ return '$' + Number(n || 0).toLocaleString(undefined,{minimumFractionDigits:2}); };
+    return sm.rows.map(function(i){
+      const parts = [i.invoiceNumber || ('Invoice #' + i.id)];
+      if(i.poNumber) parts.push('PO ' + i.poNumber);
+      if(i.unitNumber) parts.push('Unit ' + i.unitNumber);
+      parts.push(i.invoiceDate ? fmtDate(i.invoiceDate) : 'date not on file');
+      parts.push(money(invBalance(i)));
+      return '- ' + parts.join(' - ');
+    }).join('\n');
+  }
+  // Put the real list where the marker is; if the AI left no marker (or wrote
+  // its own list anyway), drop any list it wrote and insert ours after the
+  // paragraph that names the balance, else after the opening paragraph.
+  function placeStatementList(text, invoices){
+    const list = statementInvoiceLines(invoices);
+    let t = String(text || '').replace(/\r\n/g, '\n');
+    t = t.split('\n').filter(function(line){ const l = line.trim(); if(/^\|/.test(l) || /^\|?\s*-{3,}\s*\|?/.test(l)) return false; if(/^[-*•]?\s*(invoice\s*#?\s*)?\d{5,}\b.*\$\s?[\d,]+\.\d{2}\s*$/i.test(l)) return false; return true; }).join('\n').replace(/\n{3,}/g, '\n\n');
+    if(t.indexOf(STMT_LIST_MARKER) >= 0) return t.replace(STMT_LIST_MARKER, list).replace(/\n{3,}/g, '\n\n').trim();
+    const paras = t.split(/\n\s*\n/);
+    let at = paras.findIndex(function(p2){ return /\$\s?[\d,]+\.\d{2}/.test(p2) && /invoice/i.test(p2); });
+    if(at < 0) at = Math.min(1, paras.length - 1);
+    paras.splice(at + 1, 0, 'Outstanding invoices:\n' + list);
+    return paras.join('\n\n').trim();
+  }
   function buildStatementPrompt(g, invoices){
     const sm = statementSummary(invoices);
     const money = function(n){ return '$' + Number(n || 0).toLocaleString(undefined,{minimumFractionDigits:2}); };
-    const list = sm.rows.map(function(i){ return '- ' + (i.invoiceNumber || ('Invoice #' + i.id)) + (i.poNumber ? ' | PO ' + i.poNumber : '') + (i.unitNumber ? ' | Unit ' + i.unitNumber : '') + ' | dated ' + (i.invoiceDate ? fmtDate(i.invoiceDate) : 'date not on file') + ' | ' + agingDays(i) + ' days old | ' + deptLabel(i) + ' | amount ' + money(i.amount) + (Number(i.amountPaid || 0) > 0 ? ' | balance ' + money(invBalance(i)) : ''); }).join('\n');
     const personName = contactPersonName({ contact: g.contact });
     return `You are drafting a professional accounts-receivable email from a service company's collections coordinator to a customer, covering several open invoices at once. An Account Statement PDF listing the same invoices is attached to the email.
 
@@ -7921,21 +7951,18 @@ Account details:
 - Contact: ${g.contact || 'none on file'}
 - ${bizHidden() ? 'IES files' : 'Businesses'} that issued the invoices: ${Object.keys(g.biz).filter(Boolean).sort().join(', ') || 'not listed'}${creditPromptLine(sm.rows[0] || invoices[0] || {}, sm.total, 'statement')}${replyContextLine(invoices, 'statement')}
 
-Invoices (one per line):
-${list}
-
-Write only the email body (no subject line). ${personName ? 'Address it to ' + personName + ' by name (for example "Hello ' + personName.split(' ')[0] + ',").' : 'No contact name is on file: open with "Hello," or "Dear Accounts Payable Team,". Never write a bracketed placeholder.'}
+Write only the email body (no subject line). ${personName ? 'Address it to ' + personName + ' by name (for example "Hello ' + personName.split(' ')[0] + ',").' : 'No contact name is on file: open with "Hello," or "Dear Accounts Payable team,".'}
 It must:
 1. Name the account (${g.name}) and say how many invoices are outstanding and the total balance.
-2. List every invoice above with its invoice number, invoice date and amount - a short list, one invoice per line, in the order given. Use the exact numbers, dates and amounts; do not round or change them and do not add invoices.
+2. Do NOT list the invoices yourself. Instead, put the exact text ${STMT_LIST_MARKER} on a line of its own where the invoice list belongs (after the paragraph that states the balance). The system replaces that line with the complete list; it is the one allowed placeholder.
 3. Mention the average age of the invoices (${sm.avgAge} days).
 4. Say the Account Statement is attached.
 5. Ask whether these invoices are in their payment processing, whether anything is needed from us to release payment, and for the expected payment date.
-Keep it professional and courteous but direct, under 220 words plus the invoice list. Format it as a proper business email in plain text: the greeting on its own line, a blank line, short paragraphs separated by blank lines (no paragraph longer than three sentences), the invoice list as its own block with a blank line before and after it, then a blank line and a closing line such as "Thank you," with nothing after it - the sender's signature is added automatically. No bullet characters, headings, bold, markdown or emoji.
+Keep it professional and courteous but direct, under 200 words. Format it as a proper business email in plain text: the greeting on its own line, a blank line, short paragraphs separated by blank lines, a closing line, then the sender's first name. No markdown, no tables, no bold.
 
 Hard rules - these override everything above:
 1. Use only the facts listed. Never invent PO numbers, claim numbers, late fees, interest, dates or legal consequences, and never turn a dollar amount into a reference number.
-2. No placeholders of any kind: nothing in square brackets.
+2. No placeholders other than ${STMT_LIST_MARKER}: nothing else in square brackets.
 3. Before you finish, re-read the draft and remove anything that breaks rules 1-2.`;
   }
   function templateStatementText(g, invoices){
@@ -7943,7 +7970,7 @@ Hard rules - these override everything above:
     const money = function(n){ return '$' + Number(n || 0).toLocaleString(undefined,{minimumFractionDigits:2}); };
     const who = contactPersonName({ contact: g.contact }); const first = who ? who.split(' ')[0] : '';
     return 'Hello ' + (first || 'there') + ',\n\nI am reaching out regarding the ' + sm.rows.length + ' open invoice' + (sm.rows.length === 1 ? '' : 's') + ' on the ' + g.name + ' account, totaling ' + money(sm.total) + '. The attached Account Statement lists each one:\n\n' +
-      sm.rows.map(function(i){ return '- ' + (i.invoiceNumber || ('Invoice #' + i.id)) + ' - ' + (i.invoiceDate ? fmtDate(i.invoiceDate) : 'date not on file') + ' - ' + money(invBalance(i)); }).join('\n') +
+      statementInvoiceLines(invoices) +
       '\n\nThe average age of these invoices is ' + sm.avgAge + ' days. Could you let me know whether they are in your payment processing, if anything is needed from us to release payment, and the expected payment date?\n\nThank you,';
   }
   async function openStatementDraft(statementId){
@@ -8000,11 +8027,12 @@ Hard rules - these override everything above:
       if(!state.currentUser){ box.value = templateStatementText(ctx.g, ctx.invoices); }
       else {
         let prompt = buildStatementPrompt(ctx.g, ctx.invoices); if(extra) prompt += instructionBlock(extra);
-        const r = await fetch('/api/ai-draft', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: prompt, maxTokens: 1500, draftType: 'followup' }) });
+        const r = await fetch('/api/ai-draft', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: prompt, maxTokens: 900, draftType: 'followup' }) });
         const d = await r.json();
         if(!d || !d.ok || !d.text) throw new Error((d && d.error) || 'No draft returned.');
+        if(d.truncated) throw new Error('The AI draft was cut short.');
         if(stmtDraftCtx !== ctx) return;
-        box.value = String(d.text).trim();
+        box.value = placeStatementList(d.text, ctx.invoices);
       }
     }catch(e){
       box.value = templateStatementText(ctx.g, ctx.invoices);
@@ -8019,15 +8047,18 @@ Hard rules - these override everything above:
     if(btn.disabled) return;
     if(!state.currentUser){ note.textContent = 'AI rewrites run on your live company workspace — sign in to use them.'; note.style.color = '#B23A2E'; return; }
     const before = box.value; err.style.display = 'none';
+    const listNow = statementInvoiceLines(ctx.invoices);
+    const beforeMarked = before.indexOf(listNow) >= 0 ? before.replace(listNow, STMT_LIST_MARKER) : before;
     btn.disabled = true; btn.textContent = 'Rewriting…'; sendBtn.disabled = true; box.readOnly = true;
     document.getElementById('stmt-status-text').textContent = 'Rewriting the draft with your instructions…'; status.style.display = 'flex';
     try{
-      const prompt = buildStatementPrompt(ctx.g, ctx.invoices) + `\n\nThe collections coordinator already has a draft of this email and wants it changed:\n\n<current_draft>\n${before.slice(0, 4000)}\n</current_draft>` + instructionBlock(instruction) + `\n\nReturn only the revised email body, ending with a closing line and no signature. Keep the full invoice list with its exact numbers, dates and amounts.`;
-      const r = await fetch('/api/ai-draft', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: prompt, maxTokens: 1500, draftType: 'followup' }) });
+      const prompt = buildStatementPrompt(ctx.g, ctx.invoices) + `\n\nThe collections coordinator already has a draft of this email and wants it changed:\n\n<current_draft>\n${beforeMarked.slice(0, 4000)}\n</current_draft>` + instructionBlock(instruction) + `\n\nReturn only the revised email body, ending with a closing line and no signature. Keep the ${STMT_LIST_MARKER} line exactly where the invoice list belongs and never write the list yourself.`;
+      const r = await fetch('/api/ai-draft', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: prompt, maxTokens: 900, draftType: 'followup' }) });
       const d = await r.json();
       if(!d || !d.ok || !d.text) throw new Error((d && d.error) || 'No draft returned.');
+      if(d.truncated) throw new Error('The AI draft was cut short, so it was not used.');
       if(stmtDraftCtx !== ctx) return;
-      box.value = String(d.text).trim();
+      box.value = placeStatementList(d.text, ctx.invoices);
       note.textContent = 'Rewritten: “' + instruction + '” — review it, edit by hand, or give another instruction.'; note.style.color = '';
     }catch(e){
       if(stmtDraftCtx === ctx) box.value = before;
@@ -10457,6 +10488,7 @@ Hard rules - these override everything above:
     });
     const data = await response.json();
     if(!data || !data.ok || !data.text) throw new Error((data && data.error) || "No draft returned.");
+    if(data.truncated) throw new Error("The AI draft was cut short, so it was not used.");
     return data.text;
   }
 
@@ -10813,6 +10845,7 @@ Hard rules - these override everything above:
       });
       const data = await res.json();
       if(!data || !data.ok || !data.text) throw new Error((data && data.error) || 'No draft returned.');
+      if(data.truncated) throw new Error('The AI draft was cut short, so it was not used.');
       // Ignore a late answer if the drawer moved on to another invoice.
       if(currentInvoice !== inv) return;
       draftBox.value = String(data.text).trim();
