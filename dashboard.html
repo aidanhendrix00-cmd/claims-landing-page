@@ -959,7 +959,7 @@
       <button class="nav-item" data-view="integrations" data-manager-only="1"><span class="left"><span class="ic">I</span> Integrations</span></button>
       <button class="nav-item" data-view="reports" title="Run any tab as a report and download it as a PDF or spreadsheet"><span class="left"><span class="ic">D</span> Reports</span><span class="count" style="font-size:9.5px;">PDF / XLSX</span></button>
       <button class="nav-item" data-view="team" data-admin-only="1"><span class="left"><span class="ic">T</span> Team</span></button>
-      <button class="nav-item" data-view="activity" data-admin-only="1"><span class="left"><span class="ic">U</span> Employees Activity</span><span class="count" id="nav-count-activity"></span></button>
+      <button class="nav-item" data-view="activity" data-manager-only="1"><span class="left"><span class="ic">U</span> Employees Activity</span><span class="count" id="nav-count-activity"></span></button>
     </nav>
 
     <div class="dept-filter-box">
@@ -3115,11 +3115,9 @@ qbInit();
     document.querySelectorAll('[data-manager-only]').forEach(function(el){
       el.style.display = elevated ? '' : 'none';
     });
-    if (state.currentUser.role === 'admin') {
-      renderTeam();
-      // Prefetch so the Employees Activity badge is right before the tab is opened.
-      if (typeof loadEmployeeActivity === 'function') loadEmployeeActivity(true);
-    }
+    if (state.currentUser.role === 'admin') renderTeam();
+    // Prefetch so the Employees Activity badge is right before the tab is opened.
+    if (elevated && typeof loadEmployeeActivity === 'function') loadEmployeeActivity(true);
   } catch (err) { console.error('loadCurrentUser failed', err); }
 }
 
@@ -9385,7 +9383,9 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
   let employeeActivity = { people: [], activity: [], loadedAt: 0, mode: 'demo' };
   let actLoading = false;
 
-  function actIsRealAdmin(){ return !!(state.currentUser && state.currentUser.role === 'admin'); }
+  // Managers see the Employees Activity feed too (Revolve, Dec 16); Team
+  // settings stay admin-only.
+  function actIsRealAdmin(){ return !!(state.currentUser && (state.currentUser.role === 'admin' || state.currentUser.role === 'manager')); }
   function actRangeDays(){ const sel = document.getElementById('act-range'); const n = sel ? parseInt(sel.value, 10) : 30; return isNaN(n) ? 30 : n; }
   function actViewOpen(){ const v = document.getElementById('view-activity'); return !!(v && v.classList.contains('active')); }
   // Date-only values stay date-only so the feed shows a day, not a made-up noon.
