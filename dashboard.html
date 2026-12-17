@@ -609,6 +609,8 @@
   .unapplied-sub-cell{display:block;font-size:10.5px;color:#9A3F00;white-space:nowrap;margin-top:2px;}
   .unapplied-tag{font-size:11px;color:#9A3F00;background:#FFF1E0;border:1px solid #F5C58A;border-radius:4px;padding:1px 6px;display:inline-block;margin-top:3px;white-space:nowrap;}
   .acct-kpi.unapplied .v{color:#9A3F00;}
+  /* A signed-in workspace shows nothing until its own config has loaded: never the placeholder offices and businesses. */
+  body.real-pending main .view, body.real-pending .sidebar nav, body.real-pending .sidebar .dept-filter-box{visibility:hidden;}
   /* Account note: one free-text note per account, shown wherever the account appears. */
   .acct-kpi.note{grid-column:span 2;background:#FFFBEA;border-color:#EBDDA3;cursor:text;}
   .acct-kpi.note .l{display:flex;align-items:center;justify-content:space-between;gap:8px;}
@@ -3048,11 +3050,28 @@ const OFFICE_MANAGERS = { arizona: { name: "Maria Chen", email: "maria.chen@exam
       bar.style.cssText = 'position:sticky;top:0;z-index:950;background:#FDECEA;color:#7A1F14;border-bottom:1px solid #F2B8B0;padding:10px 18px;font-size:13px;display:flex;justify-content:space-between;align-items:center;gap:12px;';
       const main = document.querySelector('main') || document.body; main.insertBefore(bar, main.firstChild);
     }
-    bar.innerHTML = '<span>' + hEsc(msg) + '</span><button class="btn-small" onclick="showLoadFailure(null);loadRealAccounts();">Try again</button>';
+    bar.innerHTML = '<span>' + hEsc(msg) + '</span><button class="btn-small" onclick="showLoadFailure(null);if(!state.currentUser){location.reload();}else{loadRealAccounts();}">Try again</button>';
+  }
+  let __wsRetries = 0;
+  // A signed-in workspace whose /api/me never answered (a slow moment on the
+  // server) keeps retrying on its own, behind a clear message, instead of
+  // painting the empty placeholder dashboard.
+  function retryWorkspaceLoad(){
+    if (!window.__CLMS_REAL || state.currentUser) return;
+    __wsRetries++;
+    showLoadFailure("We couldn't load your workspace just now \u2014 retrying automatically" + (__wsRetries > 1 ? ' (attempt ' + __wsRetries + ')' : '') + '\u2026');
+    setTimeout(async function(){
+      if (state.currentUser) return;
+      await loadCurrentUser();
+      if (state.currentUser) { showLoadFailure(null); await Promise.all([loadRealAccounts(), loadRealIntegrations()]); renderAll(); return; }
+      if (__wsRetries < 40) retryWorkspaceLoad();
+    }, Math.min(30000, 5000 + __wsRetries * 2500));
   }
   async function init(){
     state = window.__CLMS_REAL ? emptyRealState() : await loadState();
+  if (window.__CLMS_REAL) document.body.classList.add('real-pending');
   await loadCurrentUser();
+  if (window.__CLMS_REAL && !state.currentUser) { retryWorkspaceLoad(); return; }
   // The integrations card does not depend on the invoice list, so both load
   // at once instead of one after the other.
   await Promise.all([loadRealAccounts(), loadRealIntegrations()]);
@@ -3089,6 +3108,7 @@ qbInit();
     applyFileList(data);
     try { rebuildOfficeUI(); } catch (e) {}
     showSenderBanner(false);
+    document.body.classList.remove('real-pending');
     state.currentUser = { email: data.email, role: data.role, office: data.office || null, fullName: data.fullName || null, companyName: data.companyName || null, demandTemplate: data.demandTemplate || null, creditInEmails: data.creditInEmails === true, cadenceIntervalDays: Number(data.cadenceIntervalDays) >= 1 ? Number(data.cadenceIntervalDays) : null };
     // Demo-only controls: the time simulator and the local cadence trigger.
     document.querySelectorAll('.sim-clock, [data-demo-only]').forEach(function(el){ el.style.display = 'none'; });
