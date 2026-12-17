@@ -8276,7 +8276,10 @@ const accountId = url.searchParams.get('accountId');
 if (!accountId && url.searchParams.get('all')) {
 // Notes first: a company with none (or few) must not pay for a scan of
 // every account id - that read alone was 3 seconds on a 47k-invoice tenant.
-const rows = await pgSelectAll(env, 'account_notes', 'tenant_id=' + pgEq(user.tenant_id) + '&select=*&order=occurred_at.desc,id.desc');
+// Read by id ranges in parallel lanes, never by OFFSET: at 17k+ notes the
+// offset pages were the slowest reads on the database.
+const rows = await pgSelectAllById(env, 'account_notes', 'tenant_id=' + pgEq(user.tenant_id) + '&select=*');
+rows.sort(function (a, b) { return String(b.occurred_at || '').localeCompare(String(a.occurred_at || '')) || (Number(b.id) - Number(a.id)); });
 if (!rows || !rows.length) return json({ ok: true, notesByAccount: {} });
 let allowed = null;
 if (user.role !== 'admin') {
