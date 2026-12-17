@@ -8306,6 +8306,60 @@ const rows = await pgSelect(env, 'account_notes',
 return json({ ok: true, notes: (rows || []).map(noteToJson) });
 }
 
+// ---- Account note ------------------------------------------------------
+// One free-text note per account (the customer, or customer + IES file on a
+// Revolve-style company), separate from the per-invoice Notes. It lives in
+// customer_notes and is shown on the Account panel, the Accounts list, the
+// invoice drawers and Account History. Anyone who can see the account can
+// read and edit it; every edit is logged to Employees Activity.
+function customerNoteToJson(n) {
+return { customerKey: n.customer_key, office: n.office || '', customerName: n.customer_name || '', accountId: n.account_id || null, body: n.body || '', updatedBy: n.updated_by_name || null, updatedAt: n.updated_at || null };
+}
+async function handleCustomerNotesList(request, env) {
+const user = await getSessionUser(request, env);
+if (!user) return json({ ok: false }, 401);
+let rows = [];
+try { rows = await pgSelectAll(env, 'customer_notes', 'tenant_id=' + pgEq(user.tenant_id) + '&select=*&order=updated_at.desc') || []; }
+catch (e) { return json({ ok: true, notes: [] }); }
+rows = rows.filter(function (n) { return String(n.body || '').trim(); });
+if (user.role !== 'admin' && user.role !== 'manager' && rows.length) {
+// Employees see the notes of the accounts they can see: the note's anchor
+// invoice is checked against the same access rules as /api/accounts.
+const ids = rows.map(function (n) { return n.account_id; }).filter(Boolean);
+const allowed = {};
+for (let i = 0; i < ids.length; i += 200) {
+const part = await pgSelectAll(env, 'accounts', 'tenant_id=' + pgEq(user.tenant_id) + accountScopeQuery(user) + '&id=in.(' + ids.slice(i, i + 200).join(',') + ')&select=id&order=id.asc');
+(part || []).forEach(function (a) { allowed[String(a.id)] = true; });
+}
+rows = rows.filter(function (n) { return n.account_id && allowed[String(n.account_id)]; });
+}
+return json({ ok: true, notes: rows.map(customerNoteToJson) });
+}
+async function handleCustomerNoteSave(request, env) {
+const user = await getSessionUser(request, env);
+if (!user) return json({ ok: false }, 401);
+let body;
+try { body = await request.json(); } catch (e) { return json({ ok: false, error: 'Invalid request body' }, 400); }
+// The anchor invoice proves the user can see this account and ties the note
+// to the Employees Activity row.
+const account = await accountForUser(env, user, body.accountId);
+if (!account) return json({ ok: false, error: 'Account not found' }, 404);
+const customerName = String(body.customerName || account.customer_name || '').trim().slice(0, 300);
+const key = customerKey(customerName);
+if (!key) return json({ ok: false, error: 'Customer name is required' }, 400);
+const office = String(body.office || '').trim().slice(0, 80);
+if (office && office !== String(account.office || '')) return json({ ok: false, error: 'That invoice is not on this account' }, 400);
+const text = String(body.body || '').replace(/\r\n/g, '\n').trim().slice(0, 4000);
+const who = String(user.full_name || user.email || 'Team member').slice(0, 160);
+const now = new Date().toISOString();
+const row = { tenant_id: user.tenant_id, customer_key: key, office: office, customer_name: customerName, account_id: account.id, body: text, updated_by: user.id || null, updated_by_name: who, updated_at: now };
+try { await pgUpsert(env, 'customer_notes', row, 'tenant_id,customer_key,office'); }
+catch (e) { return json({ ok: false, error: 'Could not save the account note.' }, 500); }
+const summary = text ? ('Account note for ' + customerName + ': ' + text) : ('Account note for ' + customerName + ' cleared.');
+await logUserActivity(env, user, Object.assign({}, account, { customer_name: customerName }), 'note', summary);
+return json({ ok: true, note: customerNoteToJson(row) });
+}
+
 async function handleAccountNoteCreate(request, env) {
 const user = await getSessionUser(request, env);
 if (!user) return json({ ok: false }, 401);
@@ -13767,6 +13821,8 @@ return handleInvoicePayment(request, env);
 if (url.pathname === '/api/invoices/payments' && request.method === 'GET') {
 return handleInvoicePaymentList(request, env, ctx);
 }
+if (url.pathname === '/api/accounts/customer-note' && request.method === 'GET') { return handleCustomerNotesList(request, env); }
+if (url.pathname === '/api/accounts/customer-note' && request.method === 'POST') { return handleCustomerNoteSave(request, env); }
 if (url.pathname === '/api/accounts/notes' && request.method === 'GET') {
 return handleAccountNotesList(request, env);
 }
