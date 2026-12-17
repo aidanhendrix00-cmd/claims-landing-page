@@ -609,6 +609,25 @@
   .unapplied-sub-cell{display:block;font-size:10.5px;color:#9A3F00;white-space:nowrap;margin-top:2px;}
   .unapplied-tag{font-size:11px;color:#9A3F00;background:#FFF1E0;border:1px solid #F5C58A;border-radius:4px;padding:1px 6px;display:inline-block;margin-top:3px;white-space:nowrap;}
   .acct-kpi.unapplied .v{color:#9A3F00;}
+  /* Account note: one free-text note per account, shown wherever the account appears. */
+  .acct-kpi.note{grid-column:span 2;background:#FFFBEA;border-color:#EBDDA3;cursor:text;}
+  .acct-kpi.note .l{display:flex;align-items:center;justify-content:space-between;gap:8px;}
+  .acct-note-edit{font-size:10px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:#7F5F24;cursor:pointer;background:none;border:0;padding:0;font-family:inherit;}
+  .acct-note-edit:hover{text-decoration:underline;}
+  .acct-note-text{font-size:12.5px;line-height:1.45;color:var(--ink);margin-top:4px;white-space:pre-wrap;word-break:break-word;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;}
+  .acct-note-text.no-note{color:var(--slate-soft);font-style:italic;}
+  .acct-note-text.full{display:block;-webkit-line-clamp:unset;overflow:visible;}
+  .acct-note-box textarea{width:100%;min-height:84px;font:inherit;font-size:12.5px;line-height:1.45;padding:7px 9px;border:1px solid #D9C98A;border-radius:7px;background:#fff;resize:vertical;margin-top:4px;}
+  .acct-note-actions{display:flex;gap:6px;align-items:center;margin-top:6px;}
+  .acct-note-actions .hint{margin:0 0 0 auto;font-size:11px;}
+  .acct-note-section{margin:0 0 12px;padding:10px 12px;border:1px solid #EBDDA3;border-radius:9px;background:#FFFBEA;}
+  .acct-note-section .l{font-size:10px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--slate-soft);display:flex;align-items:center;justify-content:space-between;gap:8px;}
+  .acct-note-section .s{font-size:11px;color:var(--slate);margin-top:3px;}
+  .acct-note-line{display:flex;gap:8px;align-items:flex-start;margin:8px 0 14px;padding:7px 10px;border:1px solid #EBDDA3;border-radius:8px;background:#FFFBEA;font-size:12px;line-height:1.4;color:var(--ink);}
+  .acct-note-line .tag{flex:none;font-size:9.5px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:#7F5F24;margin-top:2px;}
+  .acct-note-line .txt{white-space:pre-wrap;word-break:break-word;}
+  .acct-sub.acct-note-sub{color:#7F5F24;display:flex;gap:5px;align-items:baseline;max-width:460px;white-space:nowrap;}
+  .acct-sub.acct-note-sub .txt{color:var(--ink);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;}
   .unapplied-box{border:1px solid #F5C58A;background:#FFF9F0;border-radius:8px;padding:10px 12px;margin:10px 0;font-size:12.5px;}
   .unapplied-head{display:flex;justify-content:space-between;font-weight:700;color:#9A3F00;margin-bottom:6px;}
   .unapplied-row{display:flex;justify-content:space-between;gap:12px;padding:3px 0;border-top:1px solid #F5E3C8;}
@@ -1561,6 +1580,7 @@
       <button class="close" onclick="closeDrawer()">Close ×</button>
     </div>
     <div class="drawer-sub" id="drawer-sub"></div>
+    <div id="drawer-acct-note"></div>
 
     <div class="drawer-section" style="margin-top:0;padding-top:0;border-top:none;">
       <h4>Send To</h4>
@@ -1688,6 +1708,7 @@
   <div class="drawer" style="max-width:680px;">
     <div class="drawer-head"><h3 id="stmt-draft-title">Draft account statement email</h3><button class="close" onclick="closeStatementDraft()">Close &times;</button></div>
     <div class="drawer-sub" id="stmt-draft-sub"></div>
+    <div id="stmt-acct-note"></div>
     <div class="drawer-section">
       <h4>Send to</h4>
       <div style="border:1px solid var(--line);border-radius:10px;overflow:hidden;">
@@ -1848,6 +1869,7 @@
   <div class="drawer wide">
     <div class="drawer-head"><h3 id="detail-title">Manage Invoice</h3><button class="close" onclick="closeDetail()">Close ×</button></div>
     <div class="drawer-sub" id="detail-sub"></div>
+    <div id="detail-acct-note" style="margin-top:10px;"></div>
 
     <div class="drawer-section" id="detail-tracker" style="display:none;margin-top:0;padding-top:0;border-top:none;">
       <h4>Collections Tracker</h4>
@@ -3643,6 +3665,7 @@ async function loadRealAccountsNow(){
       const notesReq = takePrefetch('notes') || fetch('/api/accounts/notes?all=1', { credentials: 'same-origin', cache: 'no-store' }).catch(function(){ return null; });
       const commsReq = takePrefetch('comms') || fetch('/api/invoices/comms', { credentials: 'same-origin', cache: 'no-store' }).catch(function(){ return null; });
       const unappliedReq = fetch('/api/accounts/unapplied', { credentials: 'same-origin', cache: 'no-store' }).catch(function(){ return null; });
+      const custNotesReq = fetch('/api/accounts/customer-note', { credentials: 'same-origin', cache: 'no-store' }).catch(function(){ return null; });
       const res = await (takePrefetch('accounts') || fetch('/api/accounts', { credentials: 'include' }));
       if (!res) throw new Error('accounts request failed');
       if (!res.ok) {
@@ -3923,6 +3946,7 @@ async function loadRealAccountsNow(){
         if (extra.length) inv.activity = extra.concat(inv.activity || []);
       });
       pmark('notes-done'); await loadServerComms(invoices, commsReq); pmark('comms-done');
+      await loadCustomerNotes(custNotesReq);
       try { const ur = await unappliedReq; const uj = ur && ur.ok ? await ur.json() : null; state.unapplied = (uj && uj.ok && Array.isArray(uj.rows)) ? uj.rows : []; } catch (e) { state.unapplied = []; }
       // A send the server could not deliver is something a person has to look
       // at; flag it from the server's own record so the alert survives refreshes.
@@ -7581,7 +7605,7 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
         <tbody>
           ${pg.rows.map(g => `
             <tr class="acct-row" data-key="${hEsc(g.key)}" onclick="openAccountPanel(this.dataset.key)">
-              <td><div class="acct-name">${hEsc(g.name)}${claimsOps() && g.file && dupNames[g.baseKey] > 1 ? ' <span class="badge" style="background:#EEF2F1;color:var(--slate);border:1px solid var(--line);font-weight:600;" title="This customer is also billed from another IES file; each file is its own account">' + hEsc(fileLabel(g.file) || g.file) + '</span>' : ''}${claimsOps() && g.creditTotal > 0.005 ? ' <span class="badge credit" title="' + hEsc((unappliedGroupSummary(g) || {}).label || 'credit') + ' - netted against the open invoices">CREDIT $' + g.creditTotal.toLocaleString(undefined,{minimumFractionDigits:2}) + '</span>' : (claimsOps() && g.creditTotal < -0.005 ? ' <span class="badge credit" title="Journal entry or other item on the IES A/R aging that adds to this balance">+A/R ITEM $' + Math.abs(g.creditTotal).toLocaleString(undefined,{minimumFractionDigits:2}) + '</span>' : '')}</div>${g.subCount ? '<div class="acct-sub" title="' + hEsc(Object.keys(g.subs).sort(nameCompare).join('\n')) + '">' + g.subCount + ' sub-customer' + (g.subCount === 1 ? '' : 's') + ': ' + hEsc(acctSubsLabel(g, 3)) + '</div>' : ''}<div class="acct-sub">${hEsc(g.contact || 'No contact on file')}${g.contactEmail ? ' · ' + hEsc(g.contactEmail) : ''}${g.sensitive ? ' · <span class="badge sensitive" style="font-size:9.5px;">SENSITIVE</span>' : ''}${g.badDebt ? ' · <span class="badge baddebt" style="font-size:9.5px;">BAD DEBT ×' + g.badDebt + '</span>' : ''}${g.escalated ? ' · <span style="color:var(--rust);font-weight:600;">' + g.escalated + ' escalated</span>' : ''}${g.dnc ? ' · <span style="color:var(--rust);font-weight:600;">Do not contact</span>' : ''}</div>${escalationGroupHTML(g.invoices)}</td>
+              <td><div class="acct-name">${hEsc(g.name)}${claimsOps() && g.file && dupNames[g.baseKey] > 1 ? ' <span class="badge" style="background:#EEF2F1;color:var(--slate);border:1px solid var(--line);font-weight:600;" title="This customer is also billed from another IES file; each file is its own account">' + hEsc(fileLabel(g.file) || g.file) + '</span>' : ''}${claimsOps() && g.creditTotal > 0.005 ? ' <span class="badge credit" title="' + hEsc((unappliedGroupSummary(g) || {}).label || 'credit') + ' - netted against the open invoices">CREDIT $' + g.creditTotal.toLocaleString(undefined,{minimumFractionDigits:2}) + '</span>' : (claimsOps() && g.creditTotal < -0.005 ? ' <span class="badge credit" title="Journal entry or other item on the IES A/R aging that adds to this balance">+A/R ITEM $' + Math.abs(g.creditTotal).toLocaleString(undefined,{minimumFractionDigits:2}) + '</span>' : '')}</div>${g.subCount ? '<div class="acct-sub" title="' + hEsc(Object.keys(g.subs).sort(nameCompare).join('\n')) + '">' + g.subCount + ' sub-customer' + (g.subCount === 1 ? '' : 's') + ': ' + hEsc(acctSubsLabel(g, 3)) + '</div>' : ''}<div class="acct-sub">${hEsc(g.contact || 'No contact on file')}${g.contactEmail ? ' · ' + hEsc(g.contactEmail) : ''}${g.sensitive ? ' · <span class="badge sensitive" style="font-size:9.5px;">SENSITIVE</span>' : ''}${g.badDebt ? ' · <span class="badge baddebt" style="font-size:9.5px;">BAD DEBT ×' + g.badDebt + '</span>' : ''}${g.escalated ? ' · <span style="color:var(--rust);font-weight:600;">' + g.escalated + ' escalated</span>' : ''}${g.dnc ? ' · <span style="color:var(--rust);font-weight:600;">Do not contact</span>' : ''}</div>${(function(){ const t = acctNoteText(acctNoteCtxOfGroup(g)); return t ? '<div class="acct-sub acct-note-sub" title="' + hEsc(t) + '"><b>Note:</b> <span class="txt">' + hEsc(t.replace(/\s+/g, ' ')) + '</span></div>' : ''; })()}${escalationGroupHTML(g.invoices)}</td>
               <td><b>${f.includePaid ? g.count : g.openCount}</b>${f.includePaid && g.openCount !== g.count ? '<div class="acct-sub">' + g.openCount + ' open</div>' : ''}${g.creditOnly ? '<div class="acct-sub">nothing open</div>' : ''}</td>
               ${bizHidden() ? '' : '<td>' + hEsc(acctBizLabel(g)) + '</td>'}
               <td>${hEsc(Object.keys(g.cities).filter(Boolean).sort().join(', '))}</td>
@@ -7658,6 +7682,101 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     document.getElementById('overlay-account').classList.add('open');
   }
   function closeAccountPanel(){ document.getElementById('overlay-account').classList.remove('open'); acctPanelKey = null; }
+  // ---- Account note ------------------------------------------------------
+  // One free-text note per account (the customer, or customer + IES file),
+  // separate from the per-invoice Notes column. Kept in customer_notes on the
+  // server; shown as a tile on the Account panel, under the account on the
+  // Accounts tab, on the Manage Invoice drawer, in Account History and as a
+  // reminder line on the draft drawers. Anyone who can see the account can
+  // edit it; each edit is logged to Employees Activity.
+  const ACCOUNT_NOTES = {};
+  function acctNoteOffice(office){ return claimsOps() && office ? String(office) : ''; }
+  function acctNoteKey(name, office){ return acctKey(name) + '|' + acctNoteOffice(office); }
+  // The note context for an account group or for one invoice: key, display
+  // name, IES file and an anchor invoice id (the server checks access with it).
+  function acctNoteCtxOfGroup(g){ if(!g || !g.invoices || !g.invoices.length) return null; return { key: acctNoteKey(g.name, g.file), name: g.name, office: acctNoteOffice(g.file), anchorId: g.invoices[0].id }; }
+  function acctNoteCtxOfInv(inv){
+    if(!inv) return null;
+    const names = [acctGroupName(inv), inv.name, inv.qboParent].filter(Boolean);
+    // Prefer whichever name already carries a note (rollup on or off).
+    let name = names[0];
+    for (let i = 0; i < names.length; i++) { const n = ACCOUNT_NOTES[acctNoteKey(names[i], inv.officeLocation)]; if (n && n.body) { name = names[i]; break; } }
+    return { key: acctNoteKey(name, inv.officeLocation), name: name, office: acctNoteOffice(inv.officeLocation), anchorId: inv.id };
+  }
+  function acctNoteOf(ctx){ return ctx ? (ACCOUNT_NOTES[ctx.key] || null) : null; }
+  function acctNoteText(ctx){ const n = acctNoteOf(ctx); return n && n.body ? String(n.body) : ''; }
+  async function loadCustomerNotes(req){
+    if(!state.currentUser) return;
+    try{
+      const r = await (req || fetch('/api/accounts/customer-note', { credentials: 'same-origin', cache: 'no-store' }));
+      const d = r && r.ok ? await r.json() : null;
+      if(!(d && d.ok && Array.isArray(d.notes))) return;
+      Object.keys(ACCOUNT_NOTES).forEach(function(k){ delete ACCOUNT_NOTES[k]; });
+      d.notes.forEach(function(n){ ACCOUNT_NOTES[String(n.customerKey) + '|' + String(n.office || '')] = n; });
+    }catch(e){}
+  }
+  function acctNoteStamp(n){ return n && n.updatedAt ? ('Updated ' + hDateTime(n.updatedAt) + (n.updatedBy ? ' · ' + hEsc(n.updatedBy) : '')) : ''; }
+  // The editable box. variant: 'tile' (Account panel KPI square) or 'section' (drawers).
+  function acctNoteBoxHTML(ctx, variant){
+    if(!ctx) return '';
+    const n = acctNoteOf(ctx); const text = n && n.body ? n.body : '';
+    const cls = variant === 'tile' ? 'acct-kpi note acct-note-box' : 'acct-note-section acct-note-box';
+    return '<div class="' + cls + '" data-nk="' + hEsc(ctx.key) + '" data-name="' + hEsc(ctx.name) + '" data-office="' + hEsc(ctx.office) + '" data-anchor="' + hEsc(String(ctx.anchorId)) + '">' +
+      '<div class="l"><span>Account note</span><button type="button" class="acct-note-edit" onclick="acctNoteEdit(this.closest(\'.acct-note-box\'))">' + (text ? 'Edit' : 'Add') + '</button></div>' +
+      '<div class="acct-note-text' + (text ? '' : ' no-note') + '" onclick="' + (text ? 'this.classList.toggle(\'full\')' : 'acctNoteEdit(this.closest(\'.acct-note-box\'))') + '" title="' + (text ? 'Click to expand or collapse' : '') + '">' + (text ? hEsc(text) : 'No note on this account yet. Anything the team should know (a reply received outside clAIms, who to call, payment arrangements) goes here.') + '</div>' +
+      '<div class="s">' + (text ? acctNoteStamp(n) : 'Shown with this account on every tab.') + '</div>' +
+      '</div>';
+  }
+  function acctNoteEdit(box){
+    if(!box) return;
+    const ctx = { key: box.dataset.nk }; const n = acctNoteOf(ctx); const text = n && n.body ? n.body : '';
+    box.innerHTML = '<div class="l"><span>Account note</span></div>' +
+      '<textarea maxlength="4000" placeholder="e.g. PM replied by phone 12/17: invoices in AP, check run on the 30th. Ask for Dana at the regional office.">' + hEsc(text) + '</textarea>' +
+      '<div class="acct-note-actions"><button type="button" class="btn-solid" style="padding:5px 12px;font-size:12px;" onclick="acctNoteSave(this.closest(\'.acct-note-box\'))">Save note</button><button type="button" class="btn-small" onclick="acctNoteCancel(this.closest(\'.acct-note-box\'))">Cancel</button>' + (text ? '<button type="button" class="btn-small" onclick="this.closest(\'.acct-note-box\').querySelector(\'textarea\').value=\'\'; acctNoteSave(this.closest(\'.acct-note-box\'))">Clear</button>' : '') + '<span class="hint">Saved with your name and the time; shown with this account everywhere.</span></div>';
+    const ta = box.querySelector('textarea'); if(ta){ ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
+  }
+  function acctNoteCancel(box){ if(box) renderAccountNoteBoxes(box.dataset.nk); }
+  async function acctNoteSave(box){
+    if(!box) return;
+    const ta = box.querySelector('textarea'); const text = String(ta ? ta.value : '').trim();
+    const ctx = { key: box.dataset.nk, name: box.dataset.name, office: box.dataset.office, anchorId: box.dataset.anchor };
+    const prev = acctNoteOf(ctx);
+    if ((prev && prev.body ? prev.body : '') === text) { renderAccountNoteBoxes(ctx.key); return; }
+    const who = (state.currentUser && (state.currentUser.fullName || state.currentUser.email)) || 'You';
+    if (state.currentUser) {
+      const btn = box.querySelector('.btn-solid'); if(btn){ btn.disabled = true; btn.textContent = 'Saving…'; }
+      try{
+        const r = await fetch('/api/accounts/customer-note', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accountId: ctx.anchorId, customerName: ctx.name, office: ctx.office, body: text }) });
+        const d = await r.json().catch(function(){ return null; });
+        if(!(r.ok && d && d.ok)){ showToast((d && d.error) || 'Could not save the account note.'); if(btn){ btn.disabled = false; btn.textContent = 'Save note'; } return; }
+        ACCOUNT_NOTES[ctx.key] = d.note;
+      }catch(e){ showToast('Could not save the account note.'); const b2 = box.querySelector('.btn-solid'); if(b2){ b2.disabled = false; b2.textContent = 'Save note'; } return; }
+    } else {
+      ACCOUNT_NOTES[ctx.key] = { customerKey: ctx.key.split('|')[0], office: ctx.office, customerName: ctx.name, accountId: ctx.anchorId, body: text, updatedBy: who, updatedAt: new Date().toISOString() };
+    }
+    const inv = findInv(ctx.anchorId);
+    if (inv) addActivity(inv, text ? ('Account note for ' + ctx.name + ': ' + text) : ('Account note for ' + ctx.name + ' cleared.'), 'manual', 'note');
+    showToast(text ? 'Account note saved.' : 'Account note cleared.');
+    renderAccountNoteBoxes(ctx.key);
+    try{ if(document.getElementById('view-accounts') && typeof renderAccountsTab === 'function') renderAccountsTab(); }catch(e){}
+  }
+  // Redraw every box for one account key (the panel tile and a drawer section
+  // can be open at the same time) and the read-only lines on the draft drawers.
+  function renderAccountNoteBoxes(key){
+    document.querySelectorAll('.acct-note-box[data-nk]').forEach(function(box){
+      if(key && box.dataset.nk !== key) return;
+      const ctx = { key: box.dataset.nk, name: box.dataset.name, office: box.dataset.office, anchorId: box.dataset.anchor };
+      const tmp = document.createElement('div'); tmp.innerHTML = acctNoteBoxHTML(ctx, box.classList.contains('acct-kpi') ? 'tile' : 'section');
+      box.replaceWith(tmp.firstChild);
+    });
+    document.querySelectorAll('[data-acct-note-line]').forEach(function(el){ const id = el.dataset.acctNoteLine; const inv = findInv(isNaN(Number(id)) ? id : Number(id)); if(inv) el.innerHTML = acctNoteLineHTML(acctNoteCtxOfInv(inv)); });
+  }
+  // Read-only reminder line for the draft drawers (follow-up, demand, NOIL, statement).
+  function acctNoteLineHTML(ctx){
+    const text = acctNoteText(ctx); if(!text) return '';
+    const n = acctNoteOf(ctx);
+    return '<div class="acct-note-line"><span class="tag">Account note</span><span class="txt">' + hEsc(text) + (n && n.updatedBy ? ' <span style="color:var(--slate-soft);">— ' + hEsc(n.updatedBy) + (n.updatedAt ? ', ' + hEsc(hDate(n.updatedAt)) : '') + '</span>' : '') + '</span></div>';
+  }
   function acctSelectedInvoices(g){ return (g || acctGroup(acctPanelKey) || { invoices: [] }).invoices.filter(function(inv){ return acctSelected[inv.id]; }); }
   function acctSelectAll(on){ const g = acctGroup(acctPanelKey); if(!g) return; g.invoices.forEach(function(inv){ acctSelected[inv.id] = !!on; }); renderAccountPanel(); }
   function acctSelectOpen(){ const g = acctGroup(acctPanelKey); if(!g) return; g.invoices.forEach(function(inv){ acctSelected[inv.id] = (inv.jobStatus !== 'paid' && invBalance(inv) > 0); }); renderAccountPanel(); }
@@ -7676,7 +7795,8 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
       '<div class="acct-kpi"><div class="l">Average age</div><div class="v">' + (g.openCount ? g.avgAge + 'd' : '—') + '</div><div class="s">open invoices</div></div>' +
       '<div class="acct-kpi"><div class="l">Last contact</div><div class="v" style="font-size:15px;">' + (g.lastContact ? fmtDate(g.lastContact) : '—') + '</div><div class="s">' + (g.invoices.filter(sentFromAccounts).length ? 'statement sent from Accounts tab' : 'across all invoices') + '</div></div>' +
       (gu ? '<div class="acct-kpi unapplied"><div class="l">' + unappliedHeadLabel(gu) + '</div><div class="v">$' + gu.total.toLocaleString(undefined,{minimumFractionDigits:2}) + '</div><div class="s">' + hEsc(gu.label) + ' · netted above</div></div>' : '') +
-      (claimsOps() ? (function(){ const p = lastPaymentOfGroup(g); return '<div class="acct-kpi"><div class="l">Last payment</div><div class="v" style="font-size:15px;">' + (p ? '$' + Number(p.amount).toLocaleString(undefined,{minimumFractionDigits:2}) : '—') + '</div><div class="s">' + (p ? fmtDate(p.paidDate) + (p.paymentMethod ? ' · ' + hEsc(paymentMethodLabel(p.paymentMethod)) : '') + (p.invoiceNumber ? ' · ' + hEsc(p.invoiceNumber) : '') : 'no payments yet') + '</div></div>'; })() : '');
+      (claimsOps() ? (function(){ const p = lastPaymentOfGroup(g); return '<div class="acct-kpi"><div class="l">Last payment</div><div class="v" style="font-size:15px;">' + (p ? '$' + Number(p.amount).toLocaleString(undefined,{minimumFractionDigits:2}) : '—') + '</div><div class="s">' + (p ? fmtDate(p.paidDate) + (p.paymentMethod ? ' · ' + hEsc(paymentMethodLabel(p.paymentMethod)) : '') + (p.invoiceNumber ? ' · ' + hEsc(p.invoiceNumber) : '') : 'no payments yet') + '</div></div>'; })() : '') +
+      acctNoteBoxHTML(acctNoteCtxOfGroup(g), 'tile');
     (function(){ const box = document.getElementById('acct-panel-unapplied'); if (box) box.innerHTML = claimsOps() ? unappliedListHTMLOf(g.credits || []) : ''; })();
     // Account-wide outreach settings: the statement email (where every
     // statement after the first invoice email goes) and the cadence profile
@@ -7994,6 +8114,7 @@ Hard rules - these override everything above:
     document.getElementById('stmt-draft-title').textContent = 'Draft account statement email — ' + g.name;
     const sm = statementSummary(invoices);
     document.getElementById('stmt-draft-sub').textContent = invoices.length + ' invoice' + (invoices.length === 1 ? '' : 's') + ' · $' + sm.total.toLocaleString(undefined,{minimumFractionDigits:2}) + ' · average age ' + sm.avgAge + ' days';
+    (function(){ const el = document.getElementById('stmt-acct-note'); if (el) { el.dataset.acctNoteLine = String(invoices[0] ? invoices[0].id : ''); el.innerHTML = acctNoteLineHTML(acctNoteCtxOfGroup(g)); } })();
     document.getElementById('stmt-to').value = g.contactEmail || '';
     document.getElementById('stmt-cc').value = '';
     document.getElementById('stmt-to-note').textContent = g.contactEmail ? '' : 'No contact email on file for this account — type one above.';
@@ -8512,6 +8633,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
     document.querySelectorAll('#currently-with-toggle .cw-btn').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.val === inv.currentlyWith);
     });
+    (function(){ const el = document.getElementById('detail-acct-note'); if (el) el.innerHTML = acctNoteBoxHTML(acctNoteCtxOfInv(inv), 'section'); })();
     renderDetailCadence(inv);
     renderDetailDocs(inv);
     renderDetailActivity(inv);
@@ -8602,6 +8724,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
     document.getElementById('hist-title').textContent = 'Account History — ' + inv.name;
     document.getElementById('hist-sub').textContent = [inv.invoiceNumber, bizHidden() ? fileLabel(inv.officeLocation) : (TENANT_DEPTS_CUSTOM ? null : (OFFICE_LABELS[inv.officeLocation] || inv.officeLocation)), bizHidden() ? null : deptLabel(inv), inv.claimNumber ? ('Claim ' + inv.claimNumber) : null].filter(Boolean).join(' · ');
     document.getElementById('hist-summary').innerHTML = '';
+    (function(){ let el = document.getElementById('hist-acct-note'); const sum = document.getElementById('hist-summary'); if (!el && sum && sum.parentNode) { el = document.createElement('div'); el.id = 'hist-acct-note'; el.style.marginTop = '10px'; sum.parentNode.insertBefore(el, sum); } if (el) el.innerHTML = acctNoteBoxHTML(acctNoteCtxOfInv(inv), 'section'); })();
     (function(){ const el = document.getElementById('hist-unapplied'); if (el) el.innerHTML = ''; })();
     document.getElementById('hist-timeline').innerHTML = '<div class="hist-empty">Loading…</div>';
     ['hist-comms','hist-responses','hist-payments','hist-docs','hist-notes','hist-related'].forEach(function(k){ document.getElementById(k).innerHTML = ''; });
@@ -10681,6 +10804,7 @@ Hard rules - these override everything above:
       `${PAYER_LABELS[currentInvoice.payer]} \u00b7 ${currentInvoice.days} days since contact \u00b7 $${currentInvoice.amount.toLocaleString(undefined,{minimumFractionDigits:2})}` +
       (currentDraftType === 'noil' ? '  \u2014 Review with your compliance/legal process before mailing; NOIL requirements vary by state.' : '');
 
+    (function(){ const el = document.getElementById('drawer-acct-note'); if (el) { el.dataset.acctNoteLine = String(currentInvoice.id); el.innerHTML = acctNoteLineHTML(acctNoteCtxOfInv(currentInvoice)); } })();
     updateRecipientUI();
 
     renderDraftDocs();
