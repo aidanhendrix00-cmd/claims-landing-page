@@ -3458,13 +3458,11 @@ async function loadAccountNotes(invoices, started){
       return;
     }
   } catch(e) {}
-  // Older worker without the bulk endpoint: fall back to per-account reads.
-  await Promise.all(remote.map(function(inv){
-    return fetch('/api/accounts/notes?accountId=' + encodeURIComponent(inv.id), { credentials: 'same-origin' })
-      .then(function(r){ return r.json(); })
-      .then(function(res){ if(res && res.ok && res.notes && res.notes.length) inv.activity = toActivity(res.notes); markPaymentReversal(inv); })
-      .catch(function(){});
-  }));
+  // No per-invoice fallback: when the bulk read fails (a slow moment on the
+  // server), the CRM notes simply load on the next refresh. The old fallback
+  // fired one request per invoice - thousands at once from a scoped user -
+  // and that storm took the database down for everyone on Dec 17.
+  remote.forEach(function(inv){ markPaymentReversal(inv); });
 }
 // A payment QuickBooks reversed, voided or unapplied leaves a sync note on
 // the account; the invoice carries a PAYMENT REVERSAL badge from then on so
