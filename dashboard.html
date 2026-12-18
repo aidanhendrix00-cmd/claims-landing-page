@@ -5155,6 +5155,10 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
   function contactPersonName(inv){
     const c = String((inv && inv.contact) || '').trim();
     if(!c || /^(adjuster|homeowner|property manager|homeowner\/board contact|owner|contact)$/i.test(c)) return '';
+    // IES imports often repeat the property name in the contact field; that is
+    // not a person to greet by name.
+    const norm = function(x){ return String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); };
+    if(inv && (norm(c) === norm(inv.name) || norm(c) === norm(inv.qboParent))) return '';
     return c;
   }
   function recipientDisplayName(inv, recipient){
@@ -10592,14 +10596,61 @@ Hard rules - these override everything above:
   // The open instruction box above the draft: the coordinator says what to
   // change ("make this stern and demand payment") and the AI rewrites the
   // current draft - including any edits already made by hand - to match.
+  const INSTRUCTION_RULES = `How to apply the coordinator's instruction:
+- It outranks every guideline in the brief except the facts and the hard rules. If the brief asks for something the instruction says to leave out, the instruction wins.
+- If it says to remove, delete, drop, take out, leave out, cut, skip or not mention something, that idea must be gone from the whole email: no synonym, no rephrasing, no shorter version, not moved to another sentence, not hinted at. Do not put it back because the brief asks for it.
+- If it asks for different wording, a different tone, or a shorter or longer email, actually change the words. Do not hand back the same sentences with small edits unless that is what was asked.
+- If it asks to add something, add it using only facts from the brief. If it asks for a deadline without a date, use a relative one such as "within 7 days of this email". Firm is fine; threatening or insulting is not.
+- Never invent amounts, invoice or claim numbers, dates, interest, fees or legal consequences that were not given, and remove any invented detail or bracketed placeholder you find.`;
   function instructionBlock(instruction){
-    return `\n\n<coordinator_instruction>\n${String(instruction).slice(0, 500)}\n</coordinator_instruction>\n\nFollow the coordinator's instruction for tone, length, emphasis and anything they ask you to add or remove. Keep every fact consistent with the details above and obey the hard rules: never invent amounts, invoice or claim numbers, dates, interest, fees or legal consequences that were not given, and if the current draft already contains an invented detail or a bracketed placeholder, remove it. If the instruction asks for a deadline without a date, use a relative one such as "within 7 days of this email". Firm is fine; threatening or insulting is not.`;
+    return `\n\nThe collections coordinator has one instruction for this draft. It is the most important part of this message:\n\n<coordinator_instruction>\n${String(instruction).slice(0, 500)}\n</coordinator_instruction>\n\n${INSTRUCTION_RULES}`;
   }
   function buildRevisionPrompt(inv, draftType, docs, recipient, currentDraft, instruction){
-    return buildPrompt(inv, draftType, docs, recipient) +
-      `\n\nThe collections coordinator already has a draft of this email and wants it changed:\n\n<current_draft>\n${String(currentDraft || '').slice(0, 3500)}\n</current_draft>` +
-      instructionBlock(instruction) +
-      `\n\nReturn only the revised email body: greeting on its own line, short paragraphs separated by blank lines, ending with a closing line and no signature.`;
+    return `A collections coordinator already has a draft email and wants it changed. Their instruction comes first and is the most important part of this message; the brief further down is background for the facts only.
+
+<coordinator_instruction>
+${String(instruction).slice(0, 500)}
+</coordinator_instruction>
+
+<current_draft>
+${String(currentDraft || '').slice(0, 3500)}
+</current_draft>
+
+${INSTRUCTION_RULES}
+- Change only what the instruction touches. Keep every other sentence of the current draft as it is.
+- Return only the revised email body: greeting on its own line, short paragraphs separated by blank lines, ending with a closing line and no signature.
+
+Background brief (facts and house style; the instruction above wins wherever they differ, except the hard rules on facts):
+
+` + buildPrompt(inv, draftType, docs, recipient);
+  }
+  // Which words the coordinator asked to get rid of, so the rewrite can be
+  // checked instead of trusted.
+  const REMOVAL_STOP = new Set(['the','that','this','from','with','about','part','parts','line','lines','sentence','sentences','paragraph','mention','mentions','mentioning','stuff','thing','things','anything','something','email','draft','please','word','words','wording','where','which','says','said','them','they','into','just','also','again','being','there','their','entire','whole','last','first','second','third','bottom','top','completely','totally','every','each']);
+  function removalTargets(instruction){
+    const s = String(instruction || '').toLowerCase();
+    const re = /(?:remove|removing|take out|taking out|delete|deleting|drop|dropping|leave out|leaving out|cut|get rid of|omit|skip|don'?t (?:mention|say|include|reference|bring up|talk about|use|put|add)|do not (?:mention|say|include|reference|bring up|talk about|use|put|add)|no (?:mention|mentions|reference|references|talk) of|stop (?:mentioning|saying|using)|without (?:mentioning|saying|referencing|any|the))\s+(?:the\s+|any\s+|all\s+|that\s+|this\s+|of\s+|about\s+)*([^.;\n]+)/g;
+    const out = []; let m;
+    while((m = re.exec(s))){
+      String(m[1]).split(/[^a-z0-9']+/).forEach(function(w){
+        w = w.replace(/'s$/, '').replace(/'/g, '');
+        if((w.length >= 4 || w === 'po' || w === 'coi' || w === 'w9') && !REMOVAL_STOP.has(w)) out.push(w);
+      });
+    }
+    return Array.from(new Set(out));
+  }
+  function wordPresent(text, w){
+    const stem = w.length > 5 ? w.slice(0, w.length - 1) : w;
+    return new RegExp('\\b' + stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(String(text || '').toLowerCase());
+  }
+  // Words the instruction said to remove that were in the old draft and are
+  // still in the new one.
+  function removalLeftovers(instruction, before, after){
+    return removalTargets(instruction).filter(function(w){ return wordPresent(before, w) && wordPresent(after, w); });
+  }
+  function sameDraft(a, b){
+    const n = function(x){ return String(x || '').toLowerCase().replace(/\s+/g, ' ').trim(); };
+    return n(a) === n(b);
   }
 
   // The company's own demand-letter template (My Account > Settings), filled
@@ -11013,22 +11064,49 @@ Hard rules - these override everything above:
     if(statusText) statusText.textContent = 'Rewriting the draft with your instructions…';
     statusRow.style.display = 'flex';
     try{
-      const prompt = before.trim()
+      const basePrompt = before.trim()
         ? buildRevisionPrompt(inv, currentDraftType, selectedDocs(), currentRecipient, before, instruction)
         : buildPrompt(inv, currentDraftType, selectedDocs(), currentRecipient) + instructionBlock(instruction);
-      const res = await fetch('/api/ai-draft', {
-        method: 'POST', credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: prompt, maxTokens: 1000, draftType: currentDraftType })
-      });
-      const data = await res.json();
-      if(!data || !data.ok || !data.text) throw new Error((data && data.error) || 'No draft returned.');
-      if(data.truncated) throw new Error('The AI draft was cut short, so it was not used.');
+      const ask = async function(prompt){
+        const res = await fetch('/api/ai-draft', {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt: prompt, maxTokens: 1000, draftType: currentDraftType })
+        });
+        const data = await res.json();
+        if(!data || !data.ok || !data.text) throw new Error((data && data.error) || 'No draft returned.');
+        if(data.truncated) throw new Error('The AI draft was cut short, so it was not used.');
+        return String(data.text).trim();
+      };
+      let text = await ask(basePrompt);
+      // Check the rewrite instead of trusting it: anything the coordinator said
+      // to remove must be gone, and the draft must actually have changed. One
+      // sterner second pass if not.
+      let leftovers = before.trim() ? removalLeftovers(instruction, before, text) : [];
+      let unchanged = before.trim() ? sameDraft(before, text) : false;
+      if(leftovers.length || unchanged){
+        if(statusText) statusText.textContent = 'The first rewrite missed part of your instruction — trying again…';
+        const complaint = leftovers.length
+          ? 'it still contains ' + leftovers.map(function(w){ return '"' + w + '"'; }).join(', ') + '. Remove every sentence or clause that carries that idea, in any wording, and do not replace it with a synonym or a softer version.'
+          : 'it is the same as the current draft. Make the change that was asked for.';
+        const retry = basePrompt + `\n\nYour previous attempt is below and did NOT follow the instruction: ${complaint}\n\n<previous_attempt>\n${text.slice(0, 3500)}\n</previous_attempt>\n\nReturn the corrected email body only.`;
+        try { text = await ask(retry); } catch(e2) { /* keep the first attempt */ }
+        leftovers = before.trim() ? removalLeftovers(instruction, before, text) : [];
+        unchanged = before.trim() ? sameDraft(before, text) : false;
+      }
       // Ignore a late answer if the drawer moved on to another invoice.
       if(currentInvoice !== inv) return;
-      draftBox.value = String(data.text).trim();
-      note.textContent = 'Rewritten: “' + instruction + '” — review it, edit by hand, or give another instruction.';
-      note.style.color = '';
+      draftBox.value = text;
+      if(leftovers.length){
+        note.textContent = 'Rewritten, but the AI still kept ' + leftovers.map(function(w){ return '“' + w + '”'; }).join(', ') + ' after two tries — delete that sentence by hand, or tell it the exact sentence to drop.';
+        note.style.color = '#B23A2E';
+      } else if(unchanged){
+        note.textContent = 'The AI returned the draft unchanged after two tries — try wording the instruction differently, or edit by hand.';
+        note.style.color = '#B23A2E';
+      } else {
+        note.textContent = 'Rewritten: “' + instruction + '” — review it, edit by hand, or give another instruction.';
+        note.style.color = '';
+      }
     }catch(e){
       if(currentInvoice === inv) draftBox.value = before;
       errBox.innerHTML = '<b>The AI couldn’t rewrite this draft right now.</b> Your draft is unchanged. ' + hEsc((e && e.message) || '');
