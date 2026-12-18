@@ -1657,6 +1657,7 @@
     <div id="status-row" class="status-line" style="display:none;">
       <span class="status-dot"></span> <span id="status-row-text">Drafting based on invoice age, payer type, and attached documents&#8230;</span>
     </div>
+    <div id="draft-warning" class="send-refused" role="alert" style="display:none;margin:0 0 8px;"></div>
     <textarea class="draft-box" id="draft-text" placeholder="Draft will appear here..."></textarea>
     <div class="sig-preview" id="sig-preview" style="display:none;">
       <div class="sig-head"><span>Your signature &mdash; added to every email you send</span><a href="/account#identity">Edit</a></div>
@@ -10553,6 +10554,7 @@ Details:
 - Claim number: ${inv.claimNumber && inv.claimNumber !== inv.poNumber ? inv.claimNumber : 'none on file'}
 - PO number: ${inv.poNumber || 'none on file'}
 - Unit / apartment number: ${inv.unitNumber || 'none on file'}
+- Numbers such as 1/1, 2/1, 2/2 or 3/2 in the unit number or the line items are apartment floor plans (bedrooms/bathrooms), not dates; copy them exactly and never write them as a month and day. The only dates in this brief are the ones labelled as dates; write dates in words (for example December 14, 2026).
 - Account: ${inv.qboParent && acctKey(inv.qboParent) !== acctKey(inv.name) ? inv.name + ' (under ' + inv.qboParent + ')' : inv.name}
 - Work completed (invoice line items): ${inv.workDescription ? inv.workDescription.replace(/\n/g, '; ') : inv.scopeOfWork}
 - Always state the account name, and the PO number and unit number when they are on file, so the payer can match the invoice in their system.${creditPromptLine(inv, balance, 'invoice')}
@@ -10615,6 +10617,33 @@ Hard rules - these override everything above:
     };
   }
   function mergeDemand(text, vals){ return String(text || '').replace(/\{\{\s*([a-z_]+)\s*\}\}/gi, function(m, k){ const key = String(k).toLowerCase(); return Object.prototype.hasOwnProperty.call(vals, key) ? String(vals[key] == null ? '' : vals[key]) : ''; }); }
+  // A floor plan read as a date: "1/1 Vacant Clean" in the line items and
+  // "January 1" in the draft. Returns a warning when the draft names a month
+  // and day that matches an x/y token from the invoice but no real date on
+  // the invoice (invoice date, due date, first contact, today).
+  function floorPlanDateWarning(text, inv, extraSource){
+    const t = String(text || ''); if(!t || !inv) return '';
+    const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+    const src = [inv.unitNumber, inv.workDescription, inv.scopeOfWork, inv.name, extraSource].filter(Boolean).join(' ');
+    const seen = {}; const tokens = [];
+    src.replace(/(?:^|[^\d\/])(\d{1,2})\/(\d{1,2})(?![\d\/])/g, function(m, a, b){ const k = a + '/' + b; if(!seen[k]){ seen[k] = 1; tokens.push([Number(a), Number(b)]); } return m; });
+    if(!tokens.length) return '';
+    const real = {};
+    [inv.invoiceDate, inv.dueDate, inv.firstContact, inv.lastContact, localDay(new Date())].filter(Boolean).forEach(function(d){ const m = String(d).match(/^(\d{4})-(\d{2})-(\d{2})/); if(m) real[Number(m[2]) + '/' + Number(m[3])] = 1; });
+    const hits = [];
+    tokens.forEach(function(p){ const mo = p[0], da = p[1]; if(mo < 1 || mo > 12 || da < 1 || da > 31) return; if(real[mo + '/' + da]) return;
+      const name = MONTHS[mo - 1]; const short = name.slice(0, 3);
+      const re = new RegExp('\\b(' + name + '|' + short + '\\.?)\\s+' + da + '(st|nd|rd|th)?\\b(?!\\s*,?\\s*\\d{4}\\b\\s*\\()', 'i');
+      if(re.test(t)) hits.push({ token: mo + '/' + da, phrase: name + ' ' + da });
+    });
+    if(!hits.length) return '';
+    return 'Check this draft: it says "' + hits.map(function(h){ return h.phrase; }).join('", "') + '", but "' + hits.map(function(h){ return h.token; }).join('", "') + '" on this invoice is a floor plan (bedrooms/bathrooms), not a date.';
+  }
+  function showDraftWarning(msg){
+    const el = document.getElementById('draft-warning');
+    if(el){ el.textContent = msg || ''; el.style.display = msg ? '' : 'none'; }
+    if(msg) showToast(msg);
+  }
   async function fetchDraftText(inv, draftType, docs, recipient, extraInstruction){
     // The interactive demo has no signed-in user, so there is no AI endpoint to
     // call; it drafts from the standard templates instead of surfacing a failure.
@@ -10630,6 +10659,7 @@ Hard rules - these override everything above:
     const data = await response.json();
     if(!data || !data.ok || !data.text) throw new Error((data && data.error) || "No draft returned.");
     if(data.truncated) throw new Error("The AI draft was cut short, so it was not used.");
+    showDraftWarning(floorPlanDateWarning(data.text, inv));
     return data.text;
   }
 
@@ -10822,6 +10852,7 @@ Hard rules - these override everything above:
       `${PAYER_LABELS[currentInvoice.payer]} \u00b7 ${currentInvoice.days} days since contact \u00b7 $${currentInvoice.amount.toLocaleString(undefined,{minimumFractionDigits:2})}` +
       (currentDraftType === 'noil' ? '  \u2014 Review with your compliance/legal process before mailing; NOIL requirements vary by state.' : '');
 
+    showDraftWarning('');
     (function(){ const el = document.getElementById('drawer-acct-note'); if (el) { el.dataset.acctNoteLine = String(currentInvoice.id); el.innerHTML = acctNoteLineHTML(acctNoteCtxOfInv(currentInvoice)); } })();
     updateRecipientUI();
 
