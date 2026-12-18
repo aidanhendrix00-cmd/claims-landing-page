@@ -645,6 +645,8 @@
   .prev-email-meta .muted{color:var(--slate-soft);}
   .prev-email .btn-primary{white-space:nowrap;flex-shrink:0;}
   .prev-email .btn-primary:disabled{opacity:.55;cursor:default;}
+  .own-msg{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--slate);margin:0 0 8px;cursor:pointer;user-select:none;}
+  .own-msg input{margin:0;accent-color:var(--gold-text);}
   .ai-instruct{border:1px solid var(--line);border-radius:10px;padding:12px 12px 10px;background:#FAF8F2;margin:0 0 12px;}
   .ai-instruct-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;}
   .ai-instruct-head b{font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--slate);}
@@ -1658,6 +1660,7 @@
       <span class="status-dot"></span> <span id="status-row-text">Drafting based on invoice age, payer type, and attached documents&#8230;</span>
     </div>
     <div id="draft-warning" class="send-refused" role="alert" style="display:none;margin:0 0 8px;"></div>
+    <label class="own-msg" for="draft-own-msg"><input type="checkbox" id="draft-own-msg" onchange="setOwnMessage(this.checked)"> Write my own message instead (clears the draft &mdash; the invoice and your signature still go with it)</label>
     <textarea class="draft-box" id="draft-text" placeholder="Draft will appear here..."></textarea>
     <div class="sig-preview" id="sig-preview" style="display:none;">
       <div class="sig-head"><span>Your signature &mdash; added to every email you send</span><a href="/account#identity">Edit</a></div>
@@ -10925,11 +10928,40 @@ Background brief (facts and house style; the instruction above wins wherever the
     document.getElementById('err').style.display = 'none';
     const instrEl = document.getElementById('ai-instruct'); if(instrEl) instrEl.value = '';
     resetAiInstructNote();
+    resetOwnMessage();
     renderSignaturePreview();
     renderPrevEmailBox();
     document.getElementById('overlay').classList.add('open');
     if(mode === 'followupPrev' && lastSentEmailFor(currentInvoice)) draftFollowUpToPrevious();
     else generateDraft(false);
+  }
+
+  // "Write my own message instead": never remembered. Every drawer opens with
+  // the box unticked and the AI draft; ticking it empties the message so the
+  // person types their own (the PDF, recipients and signature are unchanged);
+  // unticking brings the AI draft back. A draft still in flight when the box is
+  // ticked is dropped so it cannot land on top of what they are typing.
+  let draftRun = 0;
+  function ownMessageOn(){ const el = document.getElementById('draft-own-msg'); return !!(el && el.checked); }
+  function resetOwnMessage(){
+    const el = document.getElementById('draft-own-msg'); if(el) el.checked = false;
+    const box = document.getElementById('draft-text'); if(box) box.placeholder = 'Draft will appear here...';
+  }
+  function setOwnMessage(on){
+    const box = document.getElementById('draft-text');
+    const statusRow = document.getElementById('status-row');
+    const approveBtn = document.getElementById('approve-btn');
+    if(on){
+      draftRun++;
+      if(box){ box.value = ''; box.placeholder = 'Type your message. The invoice PDF and your signature are added when you send.'; box.readOnly = false; box.focus(); }
+      if(statusRow) statusRow.style.display = 'none';
+      if(approveBtn) approveBtn.disabled = false;
+      showDraftWarning('');
+      const err = document.getElementById('err'); if(err) err.style.display = 'none';
+    } else {
+      if(box) box.placeholder = 'Draft will appear here...';
+      generateDraft(false);
+    }
   }
 
   /* ---- Follow up on the last email sent ------------------------------
@@ -11004,6 +11036,8 @@ Background brief (facts and house style; the instruction above wins wherever the
       const subjectInput = document.getElementById('draft-subject'); if(subjectInput) subjectInput.value = customSubject;
     }
     errBox.style.display = 'none';
+    if(ownMessageOn()){ const cb = document.getElementById('draft-own-msg'); if(cb) cb.checked = false; draftBox.placeholder = 'Draft will appear here...'; }
+    const run = ++draftRun;
     if(btn){ btn.disabled = true; btn.textContent = 'Drafting…'; }
     approveBtn.disabled = true; draftBox.readOnly = true;
     const prevLabel = /follow/i.test(prev.type) ? 'email' : prev.type.toLowerCase();
@@ -11021,18 +11055,18 @@ Background brief (facts and house style; the instruction above wins wherever the
         if(!data || !data.ok || !data.text) throw new Error((data && data.error) || 'No draft returned.');
         text = String(data.text).trim();
       }
-      if(currentInvoice !== inv) return;
+      if(currentInvoice !== inv || run !== draftRun) return;
       draftBox.value = text;
       if(note){ note.textContent = 'Follow-up to the ' + prevLabel + ' sent ' + prev.dateLabel + ' — review it, edit by hand, or give an instruction above.'; note.style.color = ''; }
     }catch(e){
-      if(currentInvoice !== inv) return;
+      if(currentInvoice !== inv || run !== draftRun) return;
       draftBox.value = templateFollowUpToPrevious(inv, prev, currentRecipient);
       errBox.textContent = "AI drafting isn't available right now, so a standard follow-up to your " + prev.dateLabel + ' email was loaded — review and edit it before sending.';
       errBox.style.display = 'block';
     }finally{
       if(btn){ btn.disabled = false; btn.innerHTML = '&#8617; Draft follow-up to that email'; }
-      approveBtn.disabled = false; draftBox.readOnly = false;
-      statusRow.style.display = 'none';
+      draftBox.readOnly = false;
+      if(run === draftRun){ approveBtn.disabled = false; statusRow.style.display = 'none'; }
     }
   }
 
@@ -11051,6 +11085,8 @@ Background brief (facts and house style; the instruction above wins wherever the
     const errBox = document.getElementById('err');
     const btn = document.getElementById('ai-instruct-btn');
     if(btn.disabled) return;
+    // Asking the AI to rewrite means they want a draft after all.
+    if(ownMessageOn()){ const cb = document.getElementById('draft-own-msg'); if(cb) cb.checked = false; draftBox.placeholder = 'Draft will appear here...'; }
     const approveBtn = document.getElementById('approve-btn');
     const note = document.getElementById('ai-instruct-note');
     errBox.style.display = 'none';
@@ -11258,6 +11294,9 @@ Background brief (facts and house style; the instruction above wins wherever the
     const draftBox = document.getElementById('draft-text');
     const errBox = document.getElementById('err');
     const approveBtn = document.getElementById('approve-btn');
+    // Regenerate while writing their own message means they want a draft after all.
+    if(isRegenerate && ownMessageOn()){ const cb = document.getElementById('draft-own-msg'); if(cb) cb.checked = false; draftBox.placeholder = 'Draft will appear here...'; }
+    const run = ++draftRun;
     errBox.style.display = 'none';
     statusRow.style.display = 'flex';
     approveBtn.disabled = true;
@@ -11268,14 +11307,15 @@ Background brief (facts and house style; the instruction above wins wherever the
     if(statusText) statusText.textContent = extra ? 'Drafting a fresh version with your instructions…' : 'Drafting based on invoice age, payer type, and attached documents…';
     try{
       const text = await fetchDraftText(currentInvoice, currentDraftType, selectedDocs(), currentRecipient, extra);
+      if(run !== draftRun) return;
       draftBox.value = text;
     }catch(e){
+      if(run !== draftRun) return;
       draftBox.value = templateDraftText(currentInvoice, currentDraftType, currentRecipient);
       errBox.textContent = "AI drafting isn't available right now, so a standard " + (currentDraftType === 'noil' ? 'NOIL' : currentDraftType === 'demand' ? 'demand letter' : 'follow-up') + " template was loaded \u2014 review and edit it before sending.";
       errBox.style.display = 'block';
     }finally{
-      statusRow.style.display = 'none';
-      approveBtn.disabled = false;
+      if(run === draftRun){ statusRow.style.display = 'none'; approveBtn.disabled = false; }
     }
   }
 
@@ -11297,6 +11337,11 @@ Background brief (facts and house style; the instruction above wins wherever the
     const typeLabels = { followup: 'Follow-Up', demand: 'Demand Letter', noil: 'NOIL' };
     const recipientLabel = recipientDisplayName(inv, currentRecipient);
     const bodyText = document.getElementById('draft-text').value;
+    if(!String(bodyText || '').trim()){
+      showToast('Type a message first \u2014 an email with no text is not sent.');
+      const tb = document.getElementById('draft-text'); if(tb) tb.focus();
+      return;
+    }
     const subjectField = document.getElementById('draft-subject');
     const typedSubject = (subjectField && subjectField.value) ? subjectField.value.trim() : '';
     const subject = typedSubject || autoSubjectFor(inv, currentRecipient, currentDraftType);
