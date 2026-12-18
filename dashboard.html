@@ -609,6 +609,8 @@
   .unapplied-sub-cell{display:block;font-size:10.5px;color:#9A3F00;white-space:nowrap;margin-top:2px;}
   .unapplied-tag{font-size:11px;color:#9A3F00;background:#FFF1E0;border:1px solid #F5C58A;border-radius:4px;padding:1px 6px;display:inline-block;margin-top:3px;white-space:nowrap;}
   .acct-kpi.unapplied .v{color:#9A3F00;}
+  .blank-pref{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--slate);margin:0 0 8px;cursor:pointer;}
+  .blank-pref input{margin:0;accent-color:var(--gold-text);}
   /* A signed-in workspace shows nothing until its own config has loaded: never the placeholder offices and businesses. */
   body.real-pending main .view, body.real-pending .sidebar nav, body.real-pending .sidebar .dept-filter-box{visibility:hidden;}
   /* Account note: one free-text note per account, shown wherever the account appears. */
@@ -1658,6 +1660,7 @@
       <span class="status-dot"></span> <span id="status-row-text">Drafting based on invoice age, payer type, and attached documents&#8230;</span>
     </div>
     <div id="draft-warning" class="send-refused" role="alert" style="display:none;margin:0 0 8px;"></div>
+    <label class="blank-pref" for="draft-blank-pref"><input type="checkbox" id="draft-blank-pref" onchange="setBlankDraftPref(this.checked)"> Start my drafts blank — I write my own message (the invoice and my signature still go with it)</label>
     <textarea class="draft-box" id="draft-text" placeholder="Draft will appear here..."></textarea>
     <div class="sig-preview" id="sig-preview" style="display:none;">
       <div class="sig-head"><span>Your signature &mdash; added to every email you send</span><a href="/account#identity">Edit</a></div>
@@ -3728,7 +3731,9 @@ async function loadRealAccountsNow(){
         if (TENANT_DEPTS_CUSTOM) catKey = 'general';
         else if (!CATEGORY_LABELS[catKey]) catKey = 'water_mitigation';
         let payerKey = normKey(a.payer);
-        if (!PAYER_LABELS[payerKey]) payerKey = 'insurance';
+        // No payer on the invoice: an insurance claim for a restoration company,
+        // a property-management account for an apartment-services company.
+        if (!PAYER_LABELS[payerKey]) payerKey = claimsOps() ? 'pm' : 'insurance';
         const currentlyWith = payerKey === 'insurance' ? 'adjuster' : (payerKey === 'pm' ? 'pm' : 'homeowner');
         const contactLabel = payerKey === 'insurance' ? 'Adjuster' : (payerKey === 'pm' ? 'Property Manager' : 'Homeowner');
         // The API returns full ISO timestamps; the renderers expect plain
@@ -10485,6 +10490,8 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
      manual drawer and the headless autonomous cadence engine
      ============================================================ */
   function buildPrompt(inv, draftType, docs, recipient){
+    // Property-management / apartment accounts are never insurance claims.
+    const noInsurance = claimsOps() || inv.payer === 'pm';
     recipient = recipient || recipientDefault(inv);
     const DOC_KIND_NAMES = {
       Estimate: 'Estimate (itemized scope and pricing)',
@@ -10537,12 +10544,14 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
       recipientGuidance = `This email is going to the INSURANCE ADJUSTER, not the homeowner. Adjusters process claims against precise dates, so explicitly reference: the invoice is currently ${inv.days} day${inv.days===1?'':'s'} outstanding since first contact on ${firstContactDateStr(inv)}, and the underlying invoice itself is ${invoiceAgeDays(inv)} day${invoiceAgeDays(inv)===1?'':'s'} old (dated ${fmtDate(inv.invoiceDate)}). ${claimLine} Early in the email, explicitly state the claim number (if one is on file) and summarize the work performed per the estimate on file: ${inv.scopeOfWork}. Keep the tone businesslike and claims-process-oriented rather than personal \u2014 focus on claim status, documentation, and payment timeline rather than the homeowner's experience. Do NOT write a subject line \u2014 the subject line is handled separately outside this draft and will be set to the claim number.`;
     } else if(recipient === 'contact'){
       const n = contactPersonName(inv);
-      recipientGuidance = `This email is going to the account's POINT OF CONTACT${n ? ` (${n})` : ''} \u2014 the person handling this account day to day, not the homeowner and not an insurance adjuster. Be professional and direct: reference the work completed, the balance, and what is needed to release payment, and offer to send anything they need. Do not write a subject line.`;
+      recipientGuidance = `This email is going to the account's POINT OF CONTACT${n ? ` (${n})` : ''} \u2014 the person handling this account day to day${noInsurance ? '' : ', not the homeowner and not an insurance adjuster'}. Be professional and direct: reference the work completed, the balance, and what is needed to release payment, and offer to send anything they need. Do not write a subject line.`;
     } else {
-      recipientGuidance = `This email is going to the ${recipient === 'homeowner' && inv.payer !== 'pm' ? 'HOMEOWNER' : 'PROPERTY CONTACT'}, not an insurance adjuster. Keep the tone warmer and relationship-oriented \u2014 focus on the work completed and resolving payment together, and avoid leading with hard day-count figures the way a claims-focused email would. Do not write a subject line.`;
+      recipientGuidance = noInsurance
+        ? `This email is going to the PROPERTY CONTACT (the property manager or their accounts-payable team). Keep the tone professional and relationship-oriented \u2014 the work completed, the balance, and what is needed to get the invoice paid. Avoid leading with hard day-count figures. Do not write a subject line.`
+        : `This email is going to the ${recipient === 'homeowner' && inv.payer !== 'pm' ? 'HOMEOWNER' : 'PROPERTY CONTACT'}, not an insurance adjuster. Keep the tone warmer and relationship-oriented \u2014 focus on the work completed and resolving payment together, and avoid leading with hard day-count figures the way a claims-focused email would. Do not write a subject line.`;
     }
 
-    return `You are drafting a short, professional collections email from a restoration company's collections coordinator to the ${rolePhrase} regarding an aging invoice.
+    return `You are drafting a short, professional collections email from ${noInsurance ? "a property-services company's accounts-receivable coordinator" : "a restoration company's collections coordinator"} to the ${rolePhrase} regarding an aging invoice.
 
 Details:
 - Customer/property: ${inv.name}
@@ -10551,14 +10560,13 @@ Details:
 - Days since first contact: ${inv.days}
 - Invoice age: ${invoiceAgeDays(inv)} days (invoice dated ${fmtDate(inv.invoiceDate)})
 - First contact date: ${firstContactDateStr(inv)}
-- Claim number: ${inv.claimNumber && inv.claimNumber !== inv.poNumber ? inv.claimNumber : 'none on file'}
-- PO number: ${inv.poNumber || 'none on file'}
+${inv.claimNumber && inv.claimNumber !== inv.poNumber && !noInsurance ? '- Claim number: ' + inv.claimNumber + '\n' : ''}- PO number: ${inv.poNumber || 'none on file'}
 - Unit / apartment number: ${inv.unitNumber || 'none on file'}
 - Numbers such as 1/1, 2/1, 2/2 or 3/2 in the unit number or the line items are apartment floor plans (bedrooms/bathrooms), not dates; copy them exactly and never write them as a month and day. The only dates in this brief are the ones labelled as dates; write dates in words (for example December 14, 2026).
 - Account: ${inv.qboParent && acctKey(inv.qboParent) !== acctKey(inv.name) ? inv.name + ' (under ' + inv.qboParent + ')' : inv.name}
 - Work completed (invoice line items): ${inv.workDescription ? inv.workDescription.replace(/\n/g, '; ') : inv.scopeOfWork}
 - Always state the account name, and the PO number and unit number when they are on file, so the payer can match the invoice in their system.${creditPromptLine(inv, balance, 'invoice')}
-- Payer type: ${PAYER_LABELS[inv.payer]}
+- Payer type: ${PAYER_LABELS[inv.payer]}${noInsurance ? '\n- This is a property-management / apartment-services account, not an insurance claim. Never mention insurance, a carrier, a claim, an adjuster or a deductible.' : ''}
 - Recipient: ${recipientDisplayName(inv, recipient)}
 - Prior follow-ups sent: ${inv.followups}
 - Context note: ${cleanNote}${replyContextLine(inv, 'invoice')}
@@ -11167,12 +11175,30 @@ Hard rules - these override everything above:
     });
   }
 
+  // Per-person choice (kept in this browser): open the follow-up drawer with an
+  // empty message instead of an AI draft. Rewrite / Regenerate still draft on
+  // request, and the invoice PDF and signature still go with the email.
+  function blankDraftKey(){ return 'clms_blank_draft:' + String((state.currentUser && state.currentUser.email) || 'demo').toLowerCase(); }
+  function blankDraftPref(){ try { return localStorage.getItem(blankDraftKey()) === '1'; } catch(e){ return false; } }
+  function setBlankDraftPref(on){
+    try { if(on) localStorage.setItem(blankDraftKey(), '1'); else localStorage.removeItem(blankDraftKey()); } catch(e){}
+    const box = document.getElementById('draft-text');
+    if(on){ if(box){ box.value = ''; box.placeholder = 'Type your message. The invoice PDF and your signature are added when you send.'; box.focus(); } showDraftWarning(''); }
+    else { if(box) box.placeholder = 'Draft will appear here...'; generateDraft(false); }
+  }
   async function generateDraft(isRegenerate){
     const statusRow = document.getElementById('status-row');
     const draftBox = document.getElementById('draft-text');
     const errBox = document.getElementById('err');
     const approveBtn = document.getElementById('approve-btn');
     errBox.style.display = 'none';
+    const prefBox = document.getElementById('draft-blank-pref'); if(prefBox) prefBox.checked = blankDraftPref();
+    if(!isRegenerate && blankDraftPref() && currentDraftType === 'followup'){
+      draftBox.value = ''; draftBox.placeholder = 'Type your message. The invoice PDF and your signature are added when you send.';
+      statusRow.style.display = 'none'; approveBtn.disabled = false; showDraftWarning('');
+      return;
+    }
+    draftBox.placeholder = 'Draft will appear here...';
     statusRow.style.display = 'flex';
     approveBtn.disabled = true;
     if(!isRegenerate) draftBox.value = '';
@@ -11211,6 +11237,11 @@ Hard rules - these override everything above:
     const typeLabels = { followup: 'Follow-Up', demand: 'Demand Letter', noil: 'NOIL' };
     const recipientLabel = recipientDisplayName(inv, currentRecipient);
     const bodyText = document.getElementById('draft-text').value;
+    if(!String(bodyText || '').trim()){
+      showToast('Type a message first \u2014 an email with no text is not sent.');
+      const tb = document.getElementById('draft-text'); if(tb) tb.focus();
+      return;
+    }
     const subjectField = document.getElementById('draft-subject');
     const typedSubject = (subjectField && subjectField.value) ? subjectField.value.trim() : '';
     const subject = typedSubject || autoSubjectFor(inv, currentRecipient, currentDraftType);
