@@ -13313,7 +13313,8 @@ const AI_DRAFT_SYSTEM = [
 'Numbers like 1/1, 2/1, 2/2, 3/2, 1x1 or 2x2 that appear in a unit number, a work description or a line item are apartment floor plans (bedrooms/bathrooms) or unit identifiers. They are never dates. Copy them exactly as written and never turn them into a month and day.',
 'The only dates are the ones the brief labels as dates (invoice date, due date, first contact date, today). Write every date in words, for example December 14, 2026 - never as numerals such as 1/1 or 12/14.',
 'Copy invoice numbers, PO numbers, unit numbers, claim numbers and amounts exactly as given. Never invent a date, amount or reference that is not in the brief.',
-'Mention insurance, a carrier, a claim, an adjuster or a deductible only when the brief says the payer is an insurance company. For a property-management, apartment or commercial account the email is about the work completed and the invoice to be paid - no insurance language at all.'
+'Mention insurance, a carrier, a claim, an adjuster or a deductible only when the brief says the payer is an insurance company. For a property-management, apartment or commercial account the email is about the work completed and the invoice to be paid - no insurance language at all.',
+'When the message contains a <coordinator_instruction> block, that is a direct order from the person sending the email and it outranks every other guideline except the facts: anything it says to remove must disappear from the email in every wording, including synonyms and softer versions, and anything it asks to change must actually change. Never quietly keep what the coordinator asked you to drop.'
 ].join(' ');
 async function handleAiDraft(request, env) {
 const user = await getSessionUser(request, env);
