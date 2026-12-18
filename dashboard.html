@@ -10629,10 +10629,13 @@ Background brief (facts and house style; the instruction above wins wherever the
   const REMOVAL_STOP = new Set(['the','that','this','from','with','about','part','parts','line','lines','sentence','sentences','paragraph','mention','mentions','mentioning','stuff','thing','things','anything','something','email','draft','please','word','words','wording','where','which','says','said','them','they','into','just','also','again','being','there','their','entire','whole','last','first','second','third','bottom','top','completely','totally','every','each']);
   function removalTargets(instruction){
     const s = String(instruction || '').toLowerCase();
-    const re = /(?:remove|removing|take out|taking out|delete|deleting|drop|dropping|leave out|leaving out|cut|get rid of|omit|skip|don'?t (?:mention|say|include|reference|bring up|talk about|use|put|add)|do not (?:mention|say|include|reference|bring up|talk about|use|put|add)|no (?:mention|mentions|reference|references|talk) of|stop (?:mentioning|saying|using)|without (?:mentioning|saying|referencing|any|the))\s+(?:the\s+|any\s+|all\s+|that\s+|this\s+|of\s+|about\s+)*([^.;\n]+)/g;
+    const re = /(?:remove|removing|take out|taking out|delete|deleting|drop|dropping|leave out|leaving out|cut|get rid of|omit|skip|don'?t (?:mention|say|include|reference|bring up|talk about|use|put|add)|do not (?:mention|say|include|reference|bring up|talk about|use|put|add)|no (?:mention|mentions|reference|references|talk) of|stop (?:mentioning|saying|using)|without (?:mentioning|saying|referencing|any|the))\s+(?:the\s+|any\s+|all\s+|that\s+|this\s+|of\s+|about\s+)*([^.;,\n]+)/g;
     const out = []; let m;
     while((m = re.exec(s))){
-      String(m[1]).split(/[^a-z0-9']+/).forEach(function(w){
+      // Only the thing to remove, not what should happen instead
+      // ("drop X but keep it firm" -> X).
+      const target = String(m[1]).split(/\b(?:but|instead|just|then|rather|and (?:ask|say|add|put|tell|make|keep|replace|mention|request)|so that|because)\b/)[0];
+      target.split(/[^a-z0-9']+/).forEach(function(w){
         w = w.replace(/'s$/, '').replace(/'/g, '');
         if((w.length >= 4 || w === 'po' || w === 'coi' || w === 'w9') && !REMOVAL_STOP.has(w)) out.push(w);
       });
