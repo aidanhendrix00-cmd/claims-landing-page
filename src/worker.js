@@ -13304,6 +13304,16 @@ out.push(line.replace(/\*\*(.+?)\*\*/g, '$1').replace(/__(.+?)__/g, '$1').replac
 }
 return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
+// Standing rules for every draft the dashboard asks for. The first one exists
+// because apartment work orders are full of floor plans - "1/1 Vacant Clean",
+// "Unit 2/2" - and a model reading them as January 1 or February 2 put wrong
+// dates into emails.
+const AI_DRAFT_SYSTEM = [
+'You draft accounts-receivable emails for property-services and restoration companies.',
+'Numbers like 1/1, 2/1, 2/2, 3/2, 1x1 or 2x2 that appear in a unit number, a work description or a line item are apartment floor plans (bedrooms/bathrooms) or unit identifiers. They are never dates. Copy them exactly as written and never turn them into a month and day.',
+'The only dates are the ones the brief labels as dates (invoice date, due date, first contact date, today). Write every date in words, for example December 14, 2026 - never as numerals such as 1/1 or 12/14.',
+'Copy invoice numbers, PO numbers, unit numbers, claim numbers and amounts exactly as given. Never invent a date, amount or reference that is not in the brief.'
+].join(' ');
 async function handleAiDraft(request, env) {
 const user = await getSessionUser(request, env);
 if (!user) return json({ ok: false, error: 'Not signed in' }, 401);
@@ -13319,7 +13329,7 @@ try {
 const res = await fetch('https://api.anthropic.com/v1/messages', {
 method: 'POST',
 headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
-body: JSON.stringify({ model: model, max_tokens: maxTokens, messages: [{ role: 'user', content: prompt }] })
+body: JSON.stringify({ model: model, max_tokens: maxTokens, system: AI_DRAFT_SYSTEM, messages: [{ role: 'user', content: prompt }] })
 });
 const data = await res.json();
 if (!res.ok) {
