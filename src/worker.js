@@ -8278,7 +8278,11 @@ if (!accountId && url.searchParams.get('all')) {
 // every account id - that read alone was 3 seconds on a 47k-invoice tenant.
 // Read by id ranges in parallel lanes, never by OFFSET: at 17k+ notes the
 // offset pages were the slowest reads on the database.
-const rows = await pgSelectAllById(env, 'account_notes', 'tenant_id=' + pgEq(user.tenant_id) + '&select=*');
+// Last 90 days only: this answer feeds every open dashboard on every
+// refresh, and the table grows by thousands of rows a day. Older notes
+// still show on demand - Account History reads its account in full.
+const since = new Date(Date.now() - 90 * 86400000).toISOString();
+const rows = await pgSelectAllById(env, 'account_notes', 'tenant_id=' + pgEq(user.tenant_id) + '&occurred_at=gte.' + encodeURIComponent(since) + '&select=*');
 rows.sort(function (a, b) { return String(b.occurred_at || '').localeCompare(String(a.occurred_at || '')) || (Number(b.id) - Number(a.id)); });
 if (!rows || !rows.length) return json({ ok: true, notesByAccount: {} });
 let allowed = null;
@@ -13708,20 +13712,55 @@ headers: { 'Content-Type': 'application/json', 'Cache-Control': NO_STORE, 'Acces
 }
 
 
+// Liveness for the uptime monitor: one tiny read against the database with a
+// 3-second ceiling. No auth, never cached, nothing about the data in the
+// answer - just whether the Worker and the database are answering.
+async function handleHealth(env) {
+const started = Date.now();
+const headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
+try {
+const probe = pgSelect(env, 'tenants', 'select=id&limit=1');
+const timeout = new Promise(function (_, reject) { setTimeout(function () { reject(new Error('database did not answer within 3 s')); }, 3000); });
+await Promise.race([probe, timeout]);
+return new Response(JSON.stringify({ ok: true, dbMs: Date.now() - started }), { status: 200, headers: headers });
+} catch (err) {
+return new Response(JSON.stringify({ ok: false, dbMs: Date.now() - started, error: String(err && err.message || err).slice(0, 200) }), { status: 503, headers: headers });
+}
+}
+// What a person sees if a page request throws before the page could be built
+// (database saturated, upstream down). Branded, honest, and it retries itself.
+function outagePage() {
+const html = '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+'<meta http-equiv="refresh" content="20"><title>clAIms - one moment</title><link rel="icon" href="/favicon.ico">' + BRAND_FONTS_HEAD +
+'<style>:root{--navy:#171717;--gold:#C29B57;--paper:#FAF8F3;--ink:#16233A;--slate:#5B6B80;}html,body{margin:0;height:100%;background:var(--paper);font-family:"Inter",system-ui,-apple-system,Segoe UI,sans-serif;color:var(--ink);}' +
+'.wrap{min-height:100%;display:flex;align-items:center;justify-content:center;padding:32px;box-sizing:border-box;}.card{max-width:460px;width:100%;background:#fff;border:1px solid #E5E7EB;border-radius:14px;padding:34px 36px;box-shadow:0 1px 2px rgba(23,23,23,.05),0 18px 40px -18px rgba(23,23,23,.25);text-align:center;}' +
+'.mark{font-family:"Playfair Display",Georgia,serif;font-size:28px;letter-spacing:-.01em;color:var(--navy);margin:0 0 18px;}.mark b{color:var(--gold);font-weight:600;}h1{font-size:18px;margin:0 0 10px;font-weight:600;}p{margin:0;color:var(--slate);line-height:1.55;font-size:14px;}' +
+'.bar{height:3px;background:#EEF0F3;border-radius:2px;overflow:hidden;margin:22px 0 14px;}.bar i{display:block;height:100%;width:30%;background:var(--gold);border-radius:2px;animation:slide 1.6s ease-in-out infinite;}@keyframes slide{0%{margin-left:-30%}100%{margin-left:100%}}' +
+'a{color:var(--ink);font-weight:600;text-decoration:none;border-bottom:1px solid var(--gold);}</style></head><body><div class="wrap"><div class="card">' +
+'<div class="mark">cl<b>AI</b>ms</div><h1>We\'re having a brief issue \u2014 nothing has been lost.</h1><p>This page will retry on its own in a few seconds. Your invoices, notes and emails are safe exactly as you left them.</p>' +
+'<div class="bar"><i></i></div><p><a href="javascript:location.reload()">Retry now</a></p></div></div></body></html>';
+return new Response(html, { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': '20' } });
+}
+function wantsHtml(request, url) {
+const accept = String(request.headers.get('Accept') || '');
+if (accept.indexOf('text/html') !== -1) return true;
+const last = url.pathname.split('/').pop() || '';
+return last.indexOf('.') === -1;
+}
 export default {
 async fetch(request, env, ctx) {
 const url = new URL(request.url);
-// API callers get a JSON error instead of an opaque platform error page when
-// something downstream (Supabase, Stripe, a malformed body) throws.
-if (url.pathname.indexOf('/api/') === 0) {
+if (url.pathname === '/health' && (request.method === 'GET' || request.method === 'HEAD')) return handleHealth(env);
 try {
 return await this.route(request, env, ctx, url);
 } catch (err) {
-try { console.error('API error', url.pathname, String(err && err.stack || err)); } catch (e2) {}
-return json({ ok: false, error: 'Something went wrong on our side. Please try again in a moment.' }, 500);
+try { console.error('Unhandled error', request.method, url.pathname, String(err && err.stack || err)); } catch (e2) {}
+// API callers get JSON instead of an opaque platform error page; people
+// asking for a page get the branded retry page instead of "Error 1101".
+if (url.pathname.indexOf('/api/') === 0) return json({ ok: false, error: 'temporarily unavailable' }, 503);
+if (wantsHtml(request, url)) return outagePage();
+return new Response('temporarily unavailable', { status: 503, headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store', 'Retry-After': '20' } });
 }
-}
-return this.route(request, env, ctx, url);
 },
 async route(request, env, ctx, url) {
 
