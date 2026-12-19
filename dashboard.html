@@ -3661,6 +3661,17 @@ function quietRender(fn){
     });
   } catch (e) {}
 })();
+// Server strain: when the server answers with a 5xx, times out, or hands
+// over a stale accounts copy, every open dashboard slows its background
+// polling (change probe, deferred reload) from seconds to 30 s until two
+// clean answers in a row say it has recovered. One strained browser is
+// nothing; dozens all retrying every 4-5 s is what turned a slow moment
+// into the Dec 18 outage.
+let __serverStrained = false;
+let __serverCleanStreak = 0;
+function noteServerStrain(){ __serverStrained = true; __serverCleanStreak = 0; }
+function noteServerClean(){ if (!__serverStrained) return; __serverCleanStreak++; if (__serverCleanStreak >= 2) { __serverStrained = false; __serverCleanStreak = 0; } }
+function pollDelay(normalMs){ return __serverStrained ? 30000 : normalMs; }
 let __accountsLoadedOnce = false;
 let __accountsFingerprint = null;
 let __accountsLoading = null;
@@ -3692,6 +3703,7 @@ async function loadRealAccountsNow(){
       const res = await (takePrefetch('accounts') || fetch('/api/accounts', { credentials: 'include' }));
       if (!res) throw new Error('accounts request failed');
       if (!res.ok) {
+        if (res.status >= 500) noteServerStrain();
         if (window.__CLMS_REAL && res.status !== 402) showLoadFailure("We couldn't load your accounts just now" + (res.status === 401 ? ' \u2014 your session may have ended.' : ' (server error ' + res.status + ').'));
         return;
       }
@@ -3699,8 +3711,11 @@ async function loadRealAccountsNow(){
       // The server handed over the last copy it had built while it rebuilds
       // the current one in the background: show it now, ask again shortly.
       if (res.headers && res.headers.get('X-Accounts-Cache') === 'stale') {
+        noteServerStrain();
         clearTimeout(window.__staleAccountsTimer);
-        window.__staleAccountsTimer = setTimeout(function(){ try { requestAccountsRefresh(); } catch (e) {} }, 15000);
+        window.__staleAccountsTimer = setTimeout(function(){ try { requestAccountsRefresh(); } catch (e) {} }, pollDelay(15000));
+      } else {
+        noteServerClean();
       }
       const data = await res.json(); pmark('accounts-parsed');
       const list = Array.isArray(data.accounts) ? data.accounts : [];
@@ -4040,6 +4055,7 @@ async function loadRealAccountsNow(){
       __accountsLoadedOnce = true;
     } catch (err) {
       console.error('loadRealAccounts failed', err);
+      noteServerStrain();
       if (window.__CLMS_REAL) showLoadFailure("We couldn't load your accounts just now. Check your connection and try again.");
     }
   }
@@ -4103,7 +4119,11 @@ async function loadRealAccountsNow(){
       refreshRealAccountsIfIdle();
     }, wait);
   }
-  setInterval(function(){ if (__reloadDeferred) refreshRealAccountsIfIdle(); }, 4000);
+  // Self-scheduling so the gap stretches to 30 s while the server is strained.
+  (function deferredReloadTick(){
+    try { if (__reloadDeferred) refreshRealAccountsIfIdle(); } catch (e) {}
+    setTimeout(deferredReloadTick, pollDelay(4000));
+  })();
 
   // Real-time sync: a lightweight change probe every 8 seconds. The moment the
   // connected CRM/accounting system posts or updates an invoice (or a teammate
@@ -4153,13 +4173,20 @@ async function loadRealAccountsNow(){
   }
 
   async function pingRealtimeSync(){
-    if (document.visibilityState !== 'visible' || __pingBusy) return;
+    // A hidden tab never probes: a browser left open on another screen
+    // should cost the server nothing.
+    if (document.hidden || document.visibilityState !== 'visible' || __pingBusy) return;
     if (!(window.__me && window.__me.ok)) return;
     // Never pull the rug out mid-edit: the next ping still sees the change.
     if (dashboardBusy()) { __reloadDeferred = true; return; }
     __pingBusy = true;
     try {
-      const res = await fetch('/api/accounts/ping', { credentials: 'same-origin', cache: 'no-store' });
+      const ctl = (typeof AbortController === 'function') ? new AbortController() : null;
+      const timer = ctl ? setTimeout(function(){ try { ctl.abort(); } catch (e) {} }, 8000) : null;
+      let res;
+      try { res = await fetch('/api/accounts/ping', { credentials: 'same-origin', cache: 'no-store', signal: ctl ? ctl.signal : undefined }); }
+      finally { if (timer) clearTimeout(timer); }
+      if (res.status >= 500) noteServerStrain(); else if (res.ok) noteServerClean();
       if (res.ok) {
         const d = await res.json();
         if (d && d.ok) {
@@ -4189,10 +4216,13 @@ async function loadRealAccountsNow(){
           }
         }
       }
-    } catch (e) {}
+    } catch (e) { noteServerStrain(); }
     __pingBusy = false;
   }
-  setInterval(pingRealtimeSync, 5000);
+  // Self-scheduling so the probe backs off to every 30 s under strain.
+  (function pingTick(){
+    Promise.resolve().then(pingRealtimeSync).catch(function(){}).then(function(){ setTimeout(pingTick, pollDelay(5000)); });
+  })();
 
 document.addEventListener('visibilitychange', function(){
 if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadRealIntegrations(); }
