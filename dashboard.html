@@ -1498,7 +1498,8 @@
       
     </section>
   <section class="view" id="view-reports">
-    <div class="topbar"><div><h1>Reports</h1><p>Run any tab as a report, narrowed to <span data-feat-hide="claimsOps">a city, business, </span><span data-feat="claimsOps" style="display:none;">an IES file, </span>payer, status and date range, then download it as a PDF or spreadsheet. Reports read exactly what this dashboard shows.</p></div></div>
+    <div class="topbar"><div><h1>Reports</h1><p>Run any tab as a report, narrowed to <span data-feat-hide="claimsOps">a city, business, </span><span data-feat="claimsOps" style="display:none;">an IES file, </span>payer, status and date range, then download it as a PDF or spreadsheet. Reports read exactly what this dashboard shows.</p></div>
+      <div class="topbar-actions" id="reports-recon-actions" style="display:none;"><button class="btn-small" onclick="downloadIesReconciliation()" title="One CSV, every IES file: each top-level customer's open invoices, unapplied payments, credit memos and other A/R items, the net balance (not floored at $0, credit-only customers included) beside the IES A/R aging pulled live, the difference and why. This is the view that ties to IES.">&#8681; Download clAIms vs IES reconciliation</button></div></div>
     <div class="kpis" id="reports-kpis"></div>
     <div id="reports-mount"><div class="hint" style="padding:18px;color:var(--slate);">Loading the report builder&hellip;</div></div>
   </section>
@@ -4398,7 +4399,11 @@ if (document.visibilityState === 'visible') { refreshRealAccountsIfIdle(); loadR
         const u = (state.unapplied || []).filter(creditInScope); const t = u.reduce(function(a, x){ return a + Number(x.amount || 0); }, 0);
         const applied = groups.reduce(function(a, g){ return a + (g.creditApplied || 0); }, 0);
         const netTot = groups.reduce(function(a, g){ return a + (g.netTotal || 0); }, 0);
-        items.splice(2, 0, { label: 'Total A/R outstanding', value: money2(netTot), sub: money2(openTot) + ' open invoices \u2212 ' + money2(applied) + ' credits netted', title: 'Open invoices less the unapplied payments and credit memos QuickBooks holds for those customers, never below zero per account. This is the figure the QuickBooks / IES A/R aging ties to.' });
+        // The IES aging nets every credit, including credits on customers with
+        // nothing open, and lets an account go below zero. This is the number
+        // that ties to the aging; the big figure above is what is collectible.
+        const iesNet = accountGroups(false, true).reduce(function(a, g){ return a + Number(g.openTotal || 0) - Number(g.creditTotal || 0); }, 0);
+        items.splice(2, 0, { label: 'Total A/R outstanding', value: money2(netTot), sub: money2(openTot) + ' open invoices \u2212 ' + money2(applied) + ' credits netted · IES aging net ' + moneySigned(iesNet) + ' (all credits, incl. credit-only customers)', title: 'Collectible A/R: open invoices less the unapplied payments and credit memos QuickBooks holds for those customers, never below zero per account. The IES aging figure also subtracts credit balances on customers with nothing open and lets an account go negative; that is the total the QuickBooks / IES A/R aging shows, and the Reports tab can download the full reconciliation.' });
         (function(){ const gidx = unappliedGroupIndex(); let nCust = 0; Object.keys(gidx).forEach(function(k){ const rows = gidx[k].filter(creditInScope); if (rows.length && unappliedTotal(rows) > 0.005) nCust++; }); const nothingOpen = Math.max(0, t - applied); items.push({ label: 'Customers with credit', value: nCust.toLocaleString(), sub: money2(t) + ' of credit in QuickBooks (' + u.filter(function(x){ return x.kind === 'payment'; }).length + ' unapplied payments, ' + u.filter(function(x){ return x.kind !== 'payment' && x.kind !== 'journal'; }).length + ' credit memos' + (u.some(function(x){ return x.kind === 'journal'; }) ? ', ' + u.filter(function(x){ return x.kind === 'journal'; }).length + ' other A/R items' : '') + '); ' + money2(nothingOpen) + ' on customers with nothing open - overpayment or refund due', title: 'Customers QuickBooks holds credit for: an unapplied payment, a credit memo, or an overpayment. The part that offsets open invoices is netted in Total A/R outstanding; the rest stays on the Unapplied Payments & Credit Memos tab and is flagged on the account. Filter any tab with Show: Customers with credit.' }); })();
       }
       else { const pc = open.filter(isPartiallyPaid).length; items.push({ label: 'Partially paid', value: pc.toLocaleString(), sub: 'open invoices with a payment on them' }); }
@@ -11607,7 +11612,35 @@ try { renderTabKpis('integrations'); } catch (e) {}
 } catch (err) { state.realIntegrations = []; }
 // Even when the list is not available to this role, the request card still is.
 renderRealIntegrations();
+try { showIntegrationBanner(); } catch (e) {}
+try { const ra = document.getElementById('reports-recon-actions'); if (ra) ra.style.display = (window.__CLMS_REAL && claimsOps() && state.currentUser && (state.currentUser.role === 'admin' || state.currentUser.role === 'manager')) ? '' : 'none'; } catch (e) {}
 }
+  // A QuickBooks / IES file that has stopped syncing is the one thing a
+  // reconciliation cannot explain away, and until now it only showed as a
+  // badge on the Integrations tab (G&H Central sat disconnected for four days
+  // in Dec 2026 before anyone noticed). Admins see it at the top of every page.
+  function showIntegrationBanner(){
+    let bar = document.getElementById('integration-banner');
+    const me = state.currentUser;
+    const broken = (state.realIntegrations || []).filter(function(i){ return i.quickbooks && (i.status !== 'connected' || i.needsReconnect); });
+    if (!window.__CLMS_REAL || !me || me.role !== 'admin' || !broken.length) { if (bar) bar.remove(); return; }
+    if (!bar) {
+      bar = document.createElement('div'); bar.id = 'integration-banner'; bar.className = 'sender-banner-like';
+      bar.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:14px;margin:0 0 14px;padding:12px 16px;border:1px solid #F3C4BE;background:#FFF4F2;color:#8A1C13;border-radius:10px;font-size:13px;';
+      const main = document.querySelector('main') || document.body; main.insertBefore(bar, main.firstChild);
+    }
+    const names = broken.map(function(i){
+      const since = i.disconnectedSince || i.last_synced_at;
+      let when = ''; try { if (since) when = new Date(since).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); } catch (e) {}
+      return hEsc(i.companyName || i.provider) + (i.status !== 'connected' ? ' (disconnected' + (when ? ' since ' + when : '') + ')' : ' (needs to be reconnected)');
+    });
+    bar.innerHTML = '<span><b>QuickBooks / IES is not syncing for ' + (broken.length === 1 ? 'one file' : broken.length + ' files') + ':</b> ' + names.join(', ') + '. New invoices and payments from ' + (broken.length === 1 ? 'that file' : 'those files') + ' are not reaching clAIms, so balances will drift from IES until it is reconnected.</span>' +
+      '<span style="display:flex;gap:8px;flex-shrink:0;"><button class="btn-small" onclick="var n=document.querySelector(\'.nav-item[data-view=integrations]\');if(n)n.click();">Reconnect under Integrations</button><button class="btn-small ghost" onclick="document.getElementById(\'integration-banner\').remove()">Later</button></span>';
+  }
+  function downloadIesReconciliation(){
+    showToast('Pulling the A/R aging from every IES file \u2014 the download starts in a few seconds.');
+    try { window.location.href = '/api/reports/ies-reconciliation'; } catch (e) {}
+  }
 
 // The hourly IES tie-out for one QuickBooks file: aging total vs clAIms per
 // top-level customer, invoice-level differences, and the A/R items that are
