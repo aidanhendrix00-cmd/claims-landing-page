@@ -4259,6 +4259,7 @@ out.department = cfg.department || null; out.departmentLabel = cfg.department &&
 out.importing = !!(r.status === 'connected' && cfg.import && cfg.import.phase !== 'done'); out.imported = (cfg.import && cfg.import.imported) || 0;
 out.needsReconnect = !!(cfg.needsReconnect || (r.status === 'connected' && cfg.environment && cfg.environment !== (qboSandbox(env) ? 'sandbox' : 'production')));
 out.lastError = r.status === 'connected' ? (cfg.lastError || null) : null;
+out.disconnectedSince = r.status === 'connected' ? null : (r.last_synced_at || r.connected_at || null);
 out.tieout = cfg.tieout || null;
 }
 return out;
@@ -5766,6 +5767,93 @@ out.push({ id: conn.id, companyName: conn.cfg.companyName || null, ok: false, er
 }
 }
 return json({ ok: true, results: out });
+}
+// GET /api/reports/ies-reconciliation - the reconciliation Michele does by
+// hand, as one CSV: for every IES file, every top-level customer with a
+// balance on either side, clAIms (open invoices less unapplied payments,
+// credit memos and other A/R items - NOT floored at zero, so a customer whose
+// credits exceed their invoices shows the same negative balance the IES
+// aging shows) beside the IES aging total pulled live, the difference, and
+// why. Customers that only hold a credit (nothing open) are included, which
+// is the main reason the Accounts tab total and the IES aging total differ.
+function csvCell(v) { v = v == null ? '' : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+function money2s(n) { return (Math.round(Number(n || 0) * 100) / 100).toFixed(2); }
+async function handleIesReconciliation(request, env) {
+const user = await getSessionUser(request, env);
+if (!user) return json({ ok: false }, 401);
+if (user.role !== 'admin' && user.role !== 'manager') return json({ ok: false, error: 'Admins and managers only' }, 403);
+if (!claimsOpsOn(user)) return json({ ok: false, error: 'Not available for this company' }, 404);
+const asOf = todayCentral();
+const conns = await qboLoadConns(env, 'tenant_id=' + pgEq(user.tenant_id));
+const summary = []; const detail = [];
+for (const conn of conns) {
+const cfg = conn.cfg || {};
+const file = cfg.companyName || ('File ' + conn.id);
+// clAIms side, per top-level customer.
+const accts = await pgSelectAll(env, 'accounts', 'tenant_id=' + pgEq(user.tenant_id) + '&integration_id=' + pgEq(conn.id) + '&status=neq.paid&select=customer_name,qbo_parent,amount,paid_amount,credit_amount,invoiced_at');
+const credits = await pgSelectAll(env, 'unapplied_credits', 'tenant_id=' + pgEq(user.tenant_id) + '&integration_id=' + pgEq(conn.id) + '&select=customer_name,parent_name,kind,amount');
+// IES side: the aging, live, when the file is connected.
+let items = null, iesNote = '';
+if (conn.status === 'connected' && !cfg.needsReconnect) {
+try { items = qboAgingItems(await qboGet(env, conn, 'reports/AgedReceivableDetail?report_date=' + asOf + '&aging_method=Report_Date')); }
+catch (e) { iesNote = (e && e.status === 429) ? 'IES not read: QuickBooks read limit reached - try again later' : ('IES not read: ' + String(e && e.message || e).slice(0, 120)); }
+} else {
+const since = conn.last_synced_at ? String(conn.last_synced_at).slice(0, 10) : 'unknown date';
+iesNote = 'IES not read: QuickBooks connection ' + (conn.status === 'connected' ? 'needs to be reconnected' : 'disconnected') + ' since ' + since + ' - clAIms has not received this file\'s invoices or payments since then. Reconnect under Integrations.';
+}
+const parentOfChild = {};
+if (items) for (const it of items) { if (it.parent) parentOfChild[qboKey(it.customer)] = it.parent; }
+const topFor = function (name, parent) { return qboTopOf(parent || parentOfChild[qboKey(name)], name); };
+const rows = {};
+const rowFor = function (top) { const k = qboKey(top); return rows[k] || (rows[k] = { customer: top, openCount: 0, open: 0, pay: 0, memo: 0, other: 0, ies: null }); };
+for (const a of (accts || [])) {
+const bal = round2(Number(a.amount || 0) - Number(a.paid_amount || 0) - Number(a.credit_amount || 0));
+const day = a.invoiced_at ? String(a.invoiced_at).slice(0, 10) : '';
+if (!(bal > 0.005) || !day || day > asOf) continue;
+const r = rowFor(topFor(a.customer_name, a.qbo_parent)); r.openCount++; r.open = round2(r.open + bal);
+}
+for (const c of (credits || [])) {
+const r = rowFor(topFor(c.customer_name, c.parent_name)); const amt = Number(c.amount || 0);
+if (c.kind === 'payment') r.pay = round2(r.pay + amt); else if (c.kind === 'journal') r.other = round2(r.other + amt); else r.memo = round2(r.memo + amt);
+}
+if (items) for (const it of items) { const r = rowFor(qboTopOf(it.parent, it.customer)); r.ies = round2((r.ies || 0) + it.open); }
+let fileClaims = 0, fileIes = 0, ties = 0, differs = 0, creditOnly = 0;
+const list = Object.keys(rows).map(function (k) { return rows[k]; }).sort(function (a, b) { return a.customer.localeCompare(b.customer); });
+for (const r of list) {
+const net = round2(r.open - r.pay - r.memo - r.other);
+const onAging = r.ies != null;
+// The aging was read and this customer is not on it: IES says $0.00.
+const ies = items ? (onAging ? r.ies : 0) : null;
+if (!(Math.abs(net) > 0.005) && !(onAging && Math.abs(r.ies) > 0.005)) continue; // nets to zero on both sides
+const diff = items ? round2(net - ies) : null;
+let why;
+if (!items) why = iesNote;
+else if (Math.abs(diff) <= 0.005) { why = net < -0.005 ? 'Ties - credit balance only, nothing open (not shown as A/R on the dashboard)' : 'Ties'; }
+else if (!onAging && net > 0) why = 'Open in clAIms, not on the IES aging - usually paid in IES by a payment dated after ' + asOf + '; ties on that day';
+else if (!onAging) why = 'Credit or A/R item still in clAIms, customer no longer on the IES aging - applied or cleared in IES; the next credit refresh (every 25 minutes) clears it here';
+else if (!r.openCount && !r.pay && !r.memo && !r.other) why = 'On the IES aging, not in clAIms - run Pull from QuickBooks / IES, or the customer is new since the last sync';
+else why = 'Differs - see the IES tie-out on the Integrations tab for the invoice-level detail';
+if (diff != null) { if (Math.abs(diff) <= 0.005) ties++; else differs++; }
+if (net < -0.005 && !r.openCount) creditOnly++;
+fileClaims = round2(fileClaims + net); if (onAging) fileIes = round2(fileIes + r.ies);
+detail.push([file, r.customer, r.openCount, money2s(r.open), money2s(r.pay), money2s(r.memo), money2s(r.other), money2s(net), items ? money2s(ies) : '', diff != null ? money2s(diff) : '', why]);
+}
+summary.push([file, conn.status === 'connected' && !cfg.needsReconnect ? 'connected' : 'DISCONNECTED', conn.last_synced_at ? String(conn.last_synced_at).replace('T', ' ').slice(0, 16) : '', items ? money2s(fileIes) : '', money2s(fileClaims), items ? money2s(round2(fileClaims - fileIes)) : '', items ? (ties + ' tie, ' + differs + ' differ, ' + creditOnly + ' credit-balance only') : iesNote]);
+}
+const lines = [];
+lines.push(['clAIms vs IES A/R reconciliation', 'as of ' + asOf, 'run ' + new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC by ' + (user.full_name || user.email)].map(csvCell).join(','));
+lines.push('');
+lines.push(['IES file', 'QuickBooks connection', 'clAIms last synced (UTC)', 'IES aging total ($)', 'clAIms net A/R incl. credit balances ($)', 'Difference, clAIms - IES ($)', 'Result'].map(csvCell).join(','));
+let totIes = 0, totClaims = 0;
+for (const srow of summary) { lines.push(srow.map(csvCell).join(',')); totIes += Number(srow[3] || 0); totClaims += Number(srow[4] || 0); }
+lines.push(['TOTAL (connected files)', '', '', money2s(totIes), money2s(totClaims), money2s(totClaims - totIes), ''].map(csvCell).join(','));
+lines.push('');
+lines.push(['How to read this', 'clAIms net A/R = open invoices - unapplied payments - credit memos - other A/R items (journal entries etc.), per top-level QuickBooks customer, NOT floored at $0. That is the same arithmetic as the IES A/R aging, so the two totals tie when the sync is current. The Accounts tab shows collectible A/R instead: it floors each account at $0 and leaves out customers that only hold a credit, which is why its total is higher than the aging.'].map(csvCell).join(','));
+lines.push('');
+lines.push(['IES file', 'Customer (top level)', 'Open invoices (#)', 'Open invoices ($)', 'Unapplied payments ($)', 'Credit memos ($)', 'Other A/R items ($)', 'clAIms net A/R ($)', 'IES aging ($)', 'Difference, clAIms - IES ($)', 'Why'].map(csvCell).join(','));
+for (const d of detail) lines.push(d.map(csvCell).join(','));
+try { await logUserActivity(env, user, null, 'report', 'Downloaded the clAIms vs IES reconciliation (' + conns.length + ' files)'); } catch (e) {}
+return new Response('\ufeff' + lines.join('\n'), { status: 200, headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="ies-reconciliation-' + asOf + '.csv"', 'Cache-Control': 'no-store' } });
 }
 // Daily: tag every invoice of a sub-customer with its top-level QuickBooks
 // customer (accounts.qbo_parent). New invoices get it on ingest; this covers
@@ -13926,6 +14014,7 @@ if (url.pathname === '/api/quickbooks/backfill-details' && request.method === 'P
 if (url.pathname === '/api/quickbooks/department' && request.method === 'POST') { return handleQuickBooksDepartment(request, env, ctx); }
 if (url.pathname === '/api/quickbooks/diagnose' && request.method === 'GET') { return handleQuickBooksDiagnose(request, env); }
 if (url.pathname === '/api/quickbooks/tieout' && request.method === 'POST') { return handleQuickBooksTieout(request, env); }
+if (url.pathname === '/api/reports/ies-reconciliation' && request.method === 'GET') { return handleIesReconciliation(request, env); }
 if (url.pathname === '/api/quickbooks/line-audit' && request.method === 'GET') { return handleQuickBooksLineAudit(request, env); }
 if (url.pathname === '/api/quickbooks/custom-fields-probe' && request.method === 'GET') { return handleQuickBooksCustomFieldsProbe(request, env); }
 if (url.pathname === '/api/accounts/unapplied' && request.method === 'GET') { return handleAccountsUnapplied(request, env); }
