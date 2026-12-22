@@ -5659,8 +5659,14 @@ const now = new Date().toISOString();
 const prefix = qboExtPrefix(conn);
 // 1. A/R items that are not invoices, credit memos or unapplied payments.
 const others = items.filter(function (it) { return !/^(invoice|credit memo|payment)$/i.test(it.type) && Math.abs(it.open) > 0.005; });
+// One journal entry can carry several A/R lines (the same QuickBooks id on
+// each): every line gets its own row, or the second one is lost to the
+// unique key and the customer is short by that line (Clozzits, Dec 2026).
+const seenExt = {};
 const rows = others.map(function (it) {
-return { tenant_id: conn.tenant_id, integration_id: conn.id, external_id: prefix + 'UJ' + (it.id || (it.type + '-' + it.num + '-' + it.date + '-' + it.open).replace(/[^A-Za-z0-9.\-]+/g, '_').slice(0, 60)),
+let ext = prefix + 'UJ' + (it.id || (it.type + '-' + it.num + '-' + it.date + '-' + it.open).replace(/[^A-Za-z0-9.\-]+/g, '_').slice(0, 60));
+if (seenExt[ext]) { seenExt[ext] += 1; ext = ext + '-' + seenExt[ext]; } else { seenExt[ext] = 1; }
+return { tenant_id: conn.tenant_id, integration_id: conn.id, external_id: ext,
 kind: 'journal', customer_name: it.customer.slice(0, 200), parent_name: it.parent ? it.parent.slice(0, 200) : null, amount: round2(-it.open), txn_date: qboReportDate(it.date),
 reference: (it.num ? it.num + ' ' : '') + it.type, memo: it.type + ' on the IES A/R aging' + (it.open > 0 ? ' (adds to the balance)' : ' (credit)'), total_amount: round2(Math.abs(it.amount || it.open)), updated_at: now };
 });
