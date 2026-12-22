@@ -13075,6 +13075,97 @@ from: OPERATIONS_FROM_EMAIL
 } catch (e) {}
 }
 
+// IES drift watch - the thing that turns "clAIms doesn't match IES" from a
+// monthly reconciliation into a same-day alert. Hourly: any QuickBooks file
+// that is disconnected or needs reconnecting is reported to clAIms Ops once
+// (and again if it is still broken a day later), with how long it has been
+// out. Daily at 7am Central: a digest of every file whose last tie-out shows
+// real differences (not post-dated payments), whose credit or aging reads
+// have stalled, or whose connection is down - sent only when there is
+// something to say. Nothing goes to the customer from here.
+const DRIFT_REALERT_MS = 24 * 3600000;
+function driftFileState(conn) {
+const cfg = conn.cfg || {};
+const broken = conn.status !== 'connected' || !!cfg.needsReconnect;
+const t = cfg.tieout || null;
+const realMismatches = t ? (t.mismatches || []).filter(function (x) { return !x.postDated; }) : [];
+const inv = (t && t.invoices) || {};
+const missing = (inv.missingInClaims || []).filter(function (x) { return !x.postDated; });
+const diffs = inv.balanceDiffers || [];
+const notOnAging = inv.missingInIes || [];
+const staleMs = 3 * 3600000;
+const now = Date.now();
+const stalled = !broken && ((cfg.agingAt && now - new Date(cfg.agingAt).getTime() > staleMs) || (cfg.unappliedAt && now - new Date(cfg.unappliedAt).getTime() > staleMs));
+return { broken: broken, since: conn.last_synced_at || conn.connected_at || null, lastError: cfg.lastError || null, tieout: t, realMismatches: realMismatches, missing: missing, diffs: diffs, notOnAging: notOnAging, stalled: stalled,
+issue: broken || stalled || realMismatches.length || missing.length || diffs.length || notOnAging.length };
+}
+async function runIesDriftWatch(env, daily) {
+if (!qboConfigured(env)) return;
+let conns; try { conns = await qboLoadConns(env, 'id=gt.0'); } catch (e) { return; }
+if (!conns || !conns.length) return;
+const tenantIds = Object.keys(conns.reduce(function (m, c) { m[c.tenant_id] = 1; return m; }, {}));
+const tenants = {};
+try { (await pgSelect(env, 'tenants', 'id=in.(' + tenantIds.join(',') + ')&select=id,company_name') || []).forEach(function (t) { tenants[String(t.id)] = t.company_name || ('Tenant ' + t.id); }); } catch (e) {}
+const fmt = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const when = function (v) { try { return v ? fmt.format(new Date(v)) : 'unknown'; } catch (e) { return String(v); } };
+const m2 = function (n) { return '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+const now = Date.now();
+// 1. Hourly: newly broken connections (or still broken a day later).
+for (const conn of conns) {
+const st = driftFileState(conn);
+const cfg = conn.cfg || {};
+const company = tenants[String(conn.tenant_id)] || ('Tenant ' + conn.tenant_id);
+const file = cfg.companyName || ('File ' + conn.id);
+if (st.broken) {
+const last = cfg.driftAlertedAt ? new Date(cfg.driftAlertedAt).getTime() : 0;
+if (now - last < DRIFT_REALERT_MS) continue;
+const hours = st.since ? Math.round((now - new Date(st.since).getTime()) / 3600000) : null;
+const html = '<div style="font-family:Arial,sans-serif;color:#171717;max-width:560px;line-height:1.5;">' +
+'<h2 style="margin:0 0 10px;">QuickBooks / IES file not syncing</h2>' +
+'<p style="margin:0 0 10px;"><b>' + escapeHtml(company) + '</b> &middot; ' + escapeHtml(file) + '</p>' +
+'<p style="margin:0 0 10px;">' + (conn.status !== 'connected' ? 'Disconnected' : 'Needs to be reconnected') + ' since <b>' + escapeHtml(when(st.since)) + '</b>' + (hours != null ? ' (' + hours + ' hour' + (hours === 1 ? '' : 's') + ')' : '') + '.' + (st.lastError ? ' QuickBooks said: ' + escapeHtml(st.lastError) : '') + '</p>' +
+'<p style="margin:0 0 10px;">Invoices and payments from this file are not reaching clAIms, so its balances drift from IES by the hour. A company admin reconnects it under <b>Integrations &rarr; Reconnect</b> (one QuickBooks sign-in). Admins on their dashboard see a banner too.</p>' +
+'<p style="margin:16px 0 0;font-size:12px;color:#8a8a8a;">clAIms drift watch &middot; you will hear again in 24 hours if it is still down, and nothing more once it reconnects.</p></div>';
+try {
+await sendEmail(env, { to: NOTIFY_EMAIL, from: OPERATIONS_FROM_EMAIL, subject: 'IES not syncing: ' + file + ' (' + company + ')', html: html, kind: 'ies_drift_alert', tenantId: conn.tenant_id });
+await qboSaveConfig(env, conn, { driftAlertedAt: new Date().toISOString() });
+} catch (e) { console.log('DRIFT_ALERT_FAILED integration=' + conn.id + ' ' + (e && e.message)); }
+} else if (cfg.driftAlertedAt) {
+try { await qboSaveConfig(env, conn, { driftAlertedAt: null }); } catch (e) {}
+}
+}
+if (!daily) return;
+// 2. Daily digest of everything that does not tie.
+const sections = [];
+for (const tid of tenantIds) {
+const rows = [];
+for (const conn of conns.filter(function (c) { return String(c.tenant_id) === String(tid); })) {
+const st = driftFileState(conn); if (!st.issue) continue;
+const cfg = conn.cfg || {}; const file = cfg.companyName || ('File ' + conn.id);
+const bits = [];
+if (st.broken) bits.push('<b style="color:#8A1C13;">' + (conn.status !== 'connected' ? 'DISCONNECTED' : 'NEEDS RECONNECT') + '</b> since ' + escapeHtml(when(st.since)));
+if (st.stalled) bits.push('credit / aging reads stalled (last aging ' + escapeHtml(when(cfg.agingAt)) + ', credits ' + escapeHtml(when(cfg.unappliedAt)) + ')');
+if (st.tieout) {
+const t = st.tieout; const diff = Math.round((Number(t.claimsTotal) - Number(t.iesTotal)) * 100) / 100;
+bits.push('tie-out ' + escapeHtml(t.asOf) + ': IES ' + m2(t.iesTotal) + ' vs clAIms ' + m2(t.claimsTotal) + (Math.abs(diff) > 0.005 ? ' (' + (diff > 0 ? '+' : '-') + m2(Math.abs(diff)) + ')' : ' - ties'));
+st.realMismatches.slice(0, 8).forEach(function (x) { bits.push('&nbsp;&nbsp;' + escapeHtml(x.customer) + ': IES ' + m2(x.ies) + ' / clAIms ' + m2(x.claims)); });
+if (st.realMismatches.length > 8) bits.push('&nbsp;&nbsp;+ ' + (st.realMismatches.length - 8) + ' more customers');
+st.missing.slice(0, 5).forEach(function (x) { bits.push('&nbsp;&nbsp;Invoice ' + escapeHtml(x.num) + ' (' + escapeHtml(x.customer) + ') ' + m2(x.open) + ' open in IES, not in clAIms'); });
+st.diffs.slice(0, 5).forEach(function (x) { bits.push('&nbsp;&nbsp;Invoice ' + escapeHtml(x.num) + ' (' + escapeHtml(x.customer) + '): IES ' + m2(x.ies) + ' / clAIms ' + m2(x.claims)); });
+st.notOnAging.slice(0, 5).forEach(function (x) { bits.push('&nbsp;&nbsp;Invoice ' + escapeHtml(x.num) + ' (' + escapeHtml(x.customer) + ') ' + m2(x.open) + ' open in clAIms, not on the IES aging'); });
+}
+rows.push('<li style="margin:0 0 10px;"><b>' + escapeHtml(file) + '</b><br>' + bits.join('<br>') + '</li>');
+}
+if (rows.length) sections.push('<h3 style="margin:18px 0 6px;">' + escapeHtml(tenants[String(tid)] || ('Tenant ' + tid)) + '</h3><ul style="margin:0;padding-left:18px;">' + rows.join('') + '</ul>');
+}
+if (!sections.length) return;
+const html = '<div style="font-family:Arial,sans-serif;color:#171717;max-width:640px;line-height:1.5;">' +
+'<h2 style="margin:0 0 6px;">IES drift watch - ' + escapeHtml(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', weekday: 'long', month: 'long', day: 'numeric' }).format(new Date())) + '</h2>' +
+'<p style="margin:0 0 6px;color:#5B6B80;">Files whose last tie-out does not match the IES aging, whose reads have stalled, or whose connection is down. Files that tie are not listed. Post-dated payments are already excluded.</p>' +
+sections.join('') +
+'<p style="margin:18px 0 0;font-size:12px;color:#8a8a8a;">The customer can pull the same picture any time: Reports &rarr; Download clAIms vs IES reconciliation. Invoice-level detail is on their Integrations tab.</p></div>';
+try { await sendEmail(env, { to: NOTIFY_EMAIL, from: OPERATIONS_FROM_EMAIL, subject: 'IES drift watch: ' + sections.length + ' compan' + (sections.length === 1 ? 'y' : 'ies') + ' with differences', html: html, kind: 'ies_drift_digest' }); } catch (e) { console.log('DRIFT_DIGEST_FAILED ' + (e && e.message)); }
+}
 async function runWeeklyUsersReport(env) {
 try {
 const tenantRows = await pgSelect(env, 'tenants', 'select=id,slug,company_name,status,users!users_tenant_id_fkey(email,full_name,role,status,created_at)&order=company_name.asc');
@@ -14225,6 +14316,9 @@ if (weekday !== 'Sat' && weekday !== 'Sun' && hour === 16 && minute >= 30 && min
 // Follow-up cadence runs every hour; each tenant's own quiet hours and
 // weekly send cap decide whether anything actually goes out.
 if (topOfHour) ctx.waitUntil(runCadenceSweep(env));
+// IES drift watch: broken QuickBooks connections every hour, the full
+// does-it-tie digest once a day at 7am Central. Both go to clAIms Ops only.
+if (topOfHour) ctx.waitUntil(runIesDriftWatch(env, hour === 7));
 // Saved statements follow payments: every ten minutes, any customer whose
 // newest statement lists an invoice that has since been paid gets a fresh one.
 if (minute % 10 < 5) ctx.waitUntil(runStatementAutoRefresh(env));
