@@ -1956,10 +1956,32 @@
     <div class="drawer-actions">
       <button class="btn-small" id="detail-escalate-btn" onclick="escalateFromDetail()">Escalate</button>
       <button class="btn-ghost" onclick="openAccountHistory(currentDetailId)">Account History</button>
+      <button class="btn-ghost" onclick="(function(){ const inv = findInv(currentDetailId); if(inv) openAccountTimeline(inv.name, acctNoteOffice(inv.officeLocation)); })()" title="This customer's whole account, across all invoices">Account Timeline</button>
       <button class="btn-ghost" id="detail-followup-btn" onclick="openDrawer(currentDetailId, 'followup')">Draft Follow-Up</button>
       <button class="btn-amber" id="detail-demand-btn" style="display:none;" onclick="openDrawer(currentDetailId, 'demand')">Draft Demand Letter</button>
       <button class="btn-rust" id="detail-noil-btn" style="display:none;" onclick="openDrawer(currentDetailId, 'noil')">Draft NOIL</button>
       <button class="btn-solid" id="detail-payment-btn" data-manager-only="1" onclick="openPaymentForm(currentDetailId)">Record a Payment</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== ACCOUNT TIMELINE DRAWER ===================== -->
+<div class="overlay" id="overlay-timeline">
+  <div class="drawer wide" style="max-width:860px;">
+    <div class="drawer-head"><h3 id="tl-title">Account Timeline</h3><button class="close" onclick="closeAccountTimeline()">Close ×</button></div>
+    <div class="drawer-sub" id="tl-sub"></div>
+    <div id="tl-acct-note"></div>
+    <div class="tlc" id="tl-composer">
+      <textarea id="tl-new-text" maxlength="4000" placeholder="Add a note to this account: a call, a reply received outside clAIms, a visit, a promise to pay. It is logged with your name and shown on every invoice of this account."></textarea>
+      <div class="row">
+        <label>Dated <input type="date" id="tl-new-date"></label>
+        <button type="button" class="btn-solid" style="padding:6px 14px;font-size:12px;" onclick="tlAddNote()">Add note</button>
+        <span class="hint">Leave the date as today, or set an earlier day if you are logging something after the fact.</span>
+      </div>
+    </div>
+    <div class="tl-filters" id="tl-filters"></div>
+    <div class="drawer-section" style="margin-top:0;">
+      <div id="tl-list"></div>
     </div>
   </div>
 </div>
@@ -2084,6 +2106,22 @@
   .hist-edit .row .btn-small{padding:5px 10px;}
   .hist-kv input[type=date]{width:100%;border:1px solid var(--line);border-radius:6px;padding:4px 6px;font-size:12.5px;margin-top:3px;background:#fff;}
   .tl{border-left:2px solid var(--line);margin:4px 0 0 8px;padding-left:16px;}
+  .tl-item.note:before{background:var(--gold-text,#C29B57);} .tl-item.email:before{background:#2E6BD1;}
+  .tl-item .tl-inv{font-family:var(--font-mono);font-size:10px;color:var(--slate-soft);margin-left:6px;}
+  .tl-item .tl-note{white-space:pre-wrap;color:var(--ink);font-size:12.5px;margin-top:2px;}
+  .tl-item .tl-edit{font-size:11px;color:var(--slate);text-decoration:underline;cursor:pointer;margin-left:8px;background:none;border:0;padding:0;font-family:inherit;}
+  .tl-item .tl-edited{font-size:10.5px;color:var(--slate-soft);margin-left:6px;}
+  .acct-kpi.timeline{cursor:pointer;} .acct-kpi.timeline:hover{border-color:var(--ink);}
+  .acct-kpi.timeline .v{font-size:15px;}
+  .tlc{background:#FAF8F2;border:1px solid var(--line);border-radius:9px;padding:10px 12px;margin:0 0 12px;}
+  .tlc textarea{width:100%;min-height:62px;font:inherit;font-size:12.5px;padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink);resize:vertical;box-sizing:border-box;}
+  .tlc .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:7px;}
+  .tlc .row label{font-size:12px;color:var(--slate);display:flex;align-items:center;gap:6px;}
+  .tlc input[type=date]{font:inherit;font-size:12.5px;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink);}
+  .tlc .hint{font-size:11px;color:var(--slate-soft);margin-left:auto;}
+  .tl-filters{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 8px;}
+  .tl-filters button{font:inherit;font-size:11.5px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);background:#fff;color:var(--slate);cursor:pointer;}
+  .tl-filters button.on{background:var(--ink);color:#fff;border-color:var(--ink);}
   .tl-item{position:relative;padding:7px 0 9px;font-size:12.5px;}
   .tl-item:before{content:"";position:absolute;left:-23px;top:12px;width:10px;height:10px;border-radius:50%;background:var(--line);border:2px solid #fff;box-shadow:0 0 0 1px var(--line);}
   .tl-item.followup:before{background:#2E6BD1;} .tl-item.demand:before{background:#D98A1E;} .tl-item.noil:before{background:#B23A2E;}
@@ -3472,7 +3510,7 @@ async function loadAccountNotes(invoices, started){
     return (notes || []).map(function(n){
       let ts = n.ts;
       try { ts = new Date(n.ts).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}); } catch(e){}
-      return { id: n.id, ts: ts, at: n.ts, text: n.text, source: n.source, author: n.author, url: n.url };
+      return { id: n.id, ts: ts, at: n.ts, text: n.text, source: n.source, author: n.author, url: n.url, scope: n.scope || 'invoice', editedBy: n.editedBy || null };
     });
   };
   // One request for the whole company (was one per invoice on every refresh).
@@ -7860,7 +7898,8 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
       '<div class="acct-kpi"><div class="l">Last contact</div><div class="v" style="font-size:15px;">' + (g.lastContact ? fmtDate(g.lastContact) : '—') + '</div><div class="s">' + (g.invoices.filter(sentFromAccounts).length ? 'statement sent from Accounts tab' : 'across all invoices') + '</div></div>' +
       (gu ? '<div class="acct-kpi unapplied"><div class="l">' + unappliedHeadLabel(gu) + '</div><div class="v">$' + gu.total.toLocaleString(undefined,{minimumFractionDigits:2}) + '</div><div class="s">' + hEsc(gu.label) + ' · netted above</div></div>' : '') +
       (claimsOps() ? (function(){ const p = lastPaymentOfGroup(g); return '<div class="acct-kpi"><div class="l">Last payment</div><div class="v" style="font-size:15px;">' + (p ? '$' + Number(p.amount).toLocaleString(undefined,{minimumFractionDigits:2}) : '—') + '</div><div class="s">' + (p ? fmtDate(p.paidDate) + (p.paymentMethod ? ' · ' + hEsc(paymentMethodLabel(p.paymentMethod)) : '') + (p.invoiceNumber ? ' · ' + hEsc(p.invoiceNumber) : '') : 'no payments yet') + '</div></div>'; })() : '') +
-      acctNoteBoxHTML(acctNoteCtxOfGroup(g), 'tile');
+      acctNoteBoxHTML(acctNoteCtxOfGroup(g), 'tile') +
+      (window.__CLMS_REAL ? '<div class="acct-kpi timeline" onclick="openAccountTimeline(' + hAttrJson(g.name) + ', ' + hAttrJson(acctNoteOffice(g.file)) + ')" title="Every note, email, payment and status change on this account, across all of its invoices, in one list - and a place to add a note to the account itself."><div class="l">Account timeline</div><div class="v">Open timeline \u2192</div><div class="s">all invoices · notes, emails, payments · add a dated note</div></div>' : '');
     (function(){ const box = document.getElementById('acct-panel-unapplied'); if (box) box.innerHTML = claimsOps() ? unappliedListHTMLOf(g.credits || []) : ''; })();
     // Account-wide outreach settings: the statement email (where every
     // statement after the first invoice email goes) and the cadence profile
@@ -8800,6 +8839,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
       '<button class="btn-small" onclick="historyTo(function(i){ openDetail(i); })">Manage</button>' +
       '<button class="btn-small" onclick="historyTo(function(i){ openMessagesSent(i); })">See messages sent</button>' +
       '<button class="btn-small" onclick="historyTo(function(i){ openResponseSeen(i); })">See response</button>' +
+      (window.__CLMS_REAL ? '<button class="btn-small" onclick="historyTo(function(i){ const v = findInv(i); if(v) openAccountTimeline(v.name, acctNoteOffice(v.officeLocation)); })" title="This customer\'s whole account, across all invoices">Whole-account timeline</button>' : '') +
       (canDraft ? '<button class="btn-primary" onclick="historyTo(function(i){ openDrawer(i, \'followup\'); })">Draft Now</button>' : '');
     // Replies on this account, newest first (the log is already server-fed on live dashboards).
     const replies = responsesFor(id);
@@ -8846,6 +8886,99 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
   // so by the time the click lands the full history is usually already here.
   function historyPrefetch(id){ const inv = findInv(id); if(inv && isRemoteInvoice(inv) && !historyCached(id)) historyFetch(id); }
   function closeAccountHistory(){ document.getElementById('overlay-history').classList.remove('open'); currentHistoryId = null; }
+
+  /* ============================================================
+     ACCOUNT TIMELINE — one customer, every invoice, one list.
+     Notes can be added at the account level (dated, backdatable) and a
+     note's text or date can be corrected by its author or a manager.
+     ============================================================ */
+  function hAttrJson(v){ return hEsc(JSON.stringify(v == null ? '' : String(v))); }
+  let TL = { name: '', office: '', data: null, filter: 'all', editing: null };
+  function tlToday(){ const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  async function openAccountTimeline(name, office){
+    TL = { name: String(name || ''), office: String(office || ''), data: null, filter: 'all', editing: null };
+    document.getElementById('tl-title').textContent = 'Account Timeline \u2014 ' + TL.name;
+    document.getElementById('tl-sub').textContent = TL.office ? (fileLabel(TL.office) || TL.office) : '';
+    document.getElementById('tl-list').innerHTML = '<div class="hist-empty">Loading\u2026</div>';
+    document.getElementById('tl-filters').innerHTML = '';
+    const nd = document.getElementById('tl-new-date'); if(nd){ nd.value = tlToday(); nd.max = tlToday(); }
+    const nt = document.getElementById('tl-new-text'); if(nt) nt.value = '';
+    try { const ctx = { key: acctNoteKey(TL.name, TL.office), name: TL.name, office: TL.office, anchorId: null }; const box = document.getElementById('tl-acct-note'); box.innerHTML = ''; const line = acctNoteLineHTML(ctx); box.innerHTML = line ? '<div style="margin:0 0 10px;">' + line + '</div>' : ''; } catch(e){}
+    document.getElementById('overlay-timeline').classList.add('open');
+    await tlReload();
+  }
+  function closeAccountTimeline(){ document.getElementById('overlay-timeline').classList.remove('open'); }
+  async function tlReload(){
+    try {
+      const res = await fetch('/api/accounts/timeline?name=' + encodeURIComponent(TL.name) + (TL.office ? '&office=' + encodeURIComponent(TL.office) : ''), { credentials: 'same-origin', cache: 'no-store' });
+      const d = await res.json();
+      if(!d || !d.ok) throw new Error((d && d.error) || 'Could not load the timeline');
+      TL.data = d;
+      const comp = document.getElementById('tl-composer'); if(comp) comp.style.display = d.anchorId ? '' : 'none';
+      document.getElementById('tl-sub').textContent = [TL.office ? (fileLabel(TL.office) || TL.office) : null, d.invoices.length + ' invoice' + (d.invoices.length === 1 ? '' : 's'), d.invoices.filter(function(i){ return i.status !== 'paid'; }).length + ' open'].filter(Boolean).join(' · ');
+      tlRender();
+    } catch(e){ document.getElementById('tl-list').innerHTML = '<div class="hist-empty">' + hEsc(e.message || 'Could not load the timeline') + '</div>'; }
+  }
+  const TL_FILTERS = [['all','All'],['note','Notes'],['email','Emails & letters'],['payment','Payments'],['status','Escalations & status']];
+  function tlTypeGroup(t){ if(t === 'note') return 'note'; if(t === 'email' || t === 'demand' || t === 'noil' || t === 'followup') return 'email'; if(t === 'payment') return 'payment'; return 'status'; }
+  function tlRender(){
+    const d = TL.data; if(!d) return;
+    const counts = { all: d.events.length };
+    d.events.forEach(function(ev){ const g = tlTypeGroup(ev.type); counts[g] = (counts[g] || 0) + 1; });
+    document.getElementById('tl-filters').innerHTML = TL_FILTERS.map(function(f){ return '<button type="button" class="' + (TL.filter === f[0] ? 'on' : '') + '" onclick="TL.filter=\'' + f[0] + '\'; tlRender();">' + f[1] + ' <span style="opacity:.7;">' + (counts[f[0]] || 0) + '</span></button>'; }).join('');
+    const list = d.events.filter(function(ev){ return TL.filter === 'all' || tlTypeGroup(ev.type) === TL.filter; });
+    if(!list.length){ document.getElementById('tl-list').innerHTML = '<div class="hist-empty">Nothing here yet.</div>'; return; }
+    let lastDay = null; const out = [];
+    list.forEach(function(ev, i){
+      const day = String(ev.at).slice(0, 10);
+      if(day !== lastDay){ out.push('<div style="font-family:var(--font-mono);font-size:10.5px;color:var(--slate-soft);margin:' + (lastDay ? '12px' : '0') + ' 0 2px;">' + hEsc(hDate(ev.at)) + '</div>'); lastDay = day; }
+      const idx = d.events.indexOf(ev);
+      if(ev.type === 'note'){
+        const n = ev.note || {};
+        const mine = n.authorUserId && d.me && d.me.id && String(n.authorUserId) === String(d.me.id);
+        const editable = n.source === 'dashboard' && (mine || d.canEditOthers);
+        if(TL.editing === n.id){
+          out.push('<div class="tl-item note"><div class="hist-edit"><textarea id="tl-edit-text">' + hEsc(n.text || '') + '</textarea><div class="row"><label style="font-size:12px;color:var(--slate);">Dated <input type="date" id="tl-edit-date" value="' + hEsc(String(n.ts || '').slice(0,10)) + '" max="' + tlToday() + '"></label><button type="button" class="btn-solid" style="padding:5px 12px;font-size:12px;" onclick="tlSaveEdit(' + n.id + ')">Save</button><button type="button" class="btn-small" onclick="TL.editing=null; tlRender();">Cancel</button><span style="font-size:11px;color:var(--slate-soft);">Changes are stamped with your name and logged.</span></div></div></div>');
+        } else {
+          out.push('<div class="tl-item note"><span class="tl-when">' + hEsc(hTime(ev.at)) + '</span>' + (ev.scope === 'customer' ? '<span class="tl-badge">Account note</span>' : (ev.invoice ? '<span class="tl-inv">' + hEsc(ev.invoice) + '</span>' : '')) + (n.source && n.source !== 'dashboard' ? '<span class="tl-badge">CRM</span>' : '') +
+            '<div class="tl-note">' + hEsc(ev.title || '') + '</div>' +
+            '<div class="tl-detail">' + hEsc(ev.detail || '') + (n.editedAt ? '<span class="tl-edited">· edited by ' + hEsc(n.editedBy || '') + ' ' + hEsc(hDate(n.editedAt)) + '</span>' : '') + (editable ? '<button type="button" class="tl-edit" onclick="TL.editing=' + n.id + '; tlRender();">Edit text or date</button>' : '') + '</div></div>');
+        }
+      } else {
+        out.push('<div class="tl-item ' + hEsc(ev.type) + '"><span class="tl-when">' + hEsc(hTime(ev.at)) + '</span>' + (ev.invoice ? '<span class="tl-inv">' + hEsc(ev.invoice) + '</span>' : '') + '<div class="tl-title">' + hEsc(ev.title || '') + '</div>' + (ev.detail ? '<div class="tl-detail">' + hEsc(ev.detail) + '</div>' : '') + '</div>');
+      }
+    });
+    document.getElementById('tl-list').innerHTML = '<div class="tl">' + out.join('') + '</div>';
+  }
+  function hTime(iso){ try { return new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }); } catch(e){ return ''; } }
+  async function tlAddNote(){
+    const d = TL.data; if(!d || !d.anchorId) return;
+    const ta = document.getElementById('tl-new-text'); const text = String(ta ? ta.value : '').trim();
+    const date = String((document.getElementById('tl-new-date') || {}).value || '').trim();
+    if(!text){ showToast('Type the note first.'); if(ta) ta.focus(); return; }
+    try {
+      const res = await fetch('/api/accounts/notes', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accountId: d.anchorId, body: text, occurredAt: date || undefined, scope: 'customer', activity: 'note' }) });
+      const r = await res.json();
+      if(!r || !r.ok) throw new Error((r && r.error) || 'Could not save the note');
+      if(ta) ta.value = ''; const nd = document.getElementById('tl-new-date'); if(nd) nd.value = tlToday();
+      showToast('Note added to ' + TL.name + '.');
+      await tlReload();
+      try { requestAccountsRefresh(); } catch(e){}
+    } catch(e){ showToast(e.message || 'Could not save the note'); }
+  }
+  async function tlSaveEdit(id){
+    const text = String((document.getElementById('tl-edit-text') || {}).value || '').trim();
+    const date = String((document.getElementById('tl-edit-date') || {}).value || '').trim();
+    if(!text){ showToast('A note cannot be empty.'); return; }
+    try {
+      const res = await fetch('/api/accounts/notes/' + encodeURIComponent(id), { method: 'PATCH', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body: text, occurredAt: date || undefined }) });
+      const r = await res.json();
+      if(!r || !r.ok) throw new Error((r && r.error) || 'Could not save the change');
+      TL.editing = null; showToast(r.unchanged ? 'No change.' : 'Note updated.');
+      await tlReload();
+      try { requestAccountsRefresh(); } catch(e){}
+    } catch(e){ showToast(e.message || 'Could not save the change'); }
+  }
   function historyTo(fn){ const id = currentHistoryId; closeAccountHistory(); if(id !== null && id !== undefined) fn(id); }
 
   /* ============================================================
@@ -9289,7 +9422,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
         push(n.ts, 'reply', (m.viaStatement ? 'Reply to account statement' : 'Reply received') + (m.sender ? ' from ' + m.sender : ''), gist, 'reply');
         return;
       }
-      push(n.ts, 'note', n.text, n.author ? ('by ' + hSourceLabel(n.author)) : null, n.source);
+      push(n.ts, 'note', (n.scope === 'customer' ? '[Account note] ' : '') + n.text, n.author ? ('by ' + hSourceLabel(n.author)) : null, n.source);
     });
     // Unparsable demo stamps (no year) are the most recent things that happened, so they sort to the top.
     timeline.sort(function(x, y){ const dx = hParse(x.at), dy = hParse(y.at); return (dy ? dy.getTime() : Date.now()) - (dx ? dx.getTime() : Date.now()); });
@@ -9520,7 +9653,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
     const notes = data.notes || [];
     document.getElementById('hist-notes').innerHTML = notes.length
       ? ('<div class="activity-feed">' + notes.map(function(n){
-          return '<div class="activity-item"><div class="txt">' + hEsc(n.text || '') + (n.author ? ('<div style="font-size:11px;color:var(--slate-soft);margin-top:2px;">' + hEsc(n.author) + '</div>') : '') + '</div><div class="ts">' + hEsc(hDateTime(n.ts)) + '</div></div>';
+          return '<div class="activity-item"><div class="txt">' + (n.scope === 'customer' ? '<span class="tl-badge" style="margin:0 6px 0 0;">Account note</span>' : '') + hEsc(n.text || '') + (n.author ? ('<div style="font-size:11px;color:var(--slate-soft);margin-top:2px;">' + hEsc(n.author) + (n.editedBy ? ' · edited' : '') + '</div>') : '') + '</div><div class="ts">' + hEsc(hDateTime(n.ts)) + '</div></div>';
         }).join('') + '</div>')
       : '<div class="hist-empty">No notes yet.</div>';
 
