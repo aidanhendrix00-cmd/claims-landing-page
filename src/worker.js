@@ -8299,10 +8299,131 @@ id: row.id,
 accountId: row.account_id,
 text: row.body,
 author: row.author_name || null,
+authorUserId: row.author_user_id || null,
 source: row.source,
+scope: row.scope || 'invoice',
+editedAt: row.edited_at || null,
+editedBy: row.edited_by || null,
 url: row.external_url || null,
 ts: row.occurred_at
 };
+}
+// A note's date, as the person typed it: a plain day becomes noon Central so
+// it sorts inside that day everywhere; never in the future; never absurdly old.
+function noteOccurredAt(input, fallbackIso) {
+const raw = String(input || '').trim();
+if (!raw) return { iso: fallbackIso || new Date().toISOString() };
+let d;
+if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) d = new Date(raw + 'T18:00:00Z'); else d = new Date(raw);
+if (isNaN(d.getTime())) return { error: 'That date is not valid.' };
+const today = todayCentral();
+if (raw.slice(0, 10) > today) return { error: 'A note cannot be dated in the future.' };
+if (d.getTime() < Date.parse('2015-01-01T00:00:00Z')) return { error: 'That date is too far back.' };
+return { iso: d.toISOString() };
+}
+
+// PATCH /api/accounts/notes/:id - change a note's text or date. The author
+// may edit their own dashboard notes; admins and managers may edit anyone's.
+// Notes that came from the CRM stay as the CRM wrote them. Every edit is
+// stamped on the note and logged, so a backdated entry is never silent.
+async function handleAccountNoteEdit(request, env, noteId) {
+const user = await getSessionUser(request, env);
+if (!user) return json({ ok: false }, 401);
+let body;
+try { body = await request.json(); } catch (e) { return json({ ok: false, error: 'Invalid request body' }, 400); }
+const row = await pgSelectOne(env, 'account_notes', 'id=' + pgEq(noteId) + '&tenant_id=' + pgEq(user.tenant_id) + '&select=*');
+if (!row) return json({ ok: false, error: 'Note not found' }, 404);
+const account = await accountForUser(env, user, row.account_id);
+if (!account) return json({ ok: false, error: 'Note not found' }, 404);
+if (row.source && row.source !== 'dashboard') return json({ ok: false, error: 'This note came from your CRM and can only be changed there.' }, 400);
+const mine = (row.author_user_id && user.id && String(row.author_user_id) === String(user.id)) || (!row.author_user_id && row.author_name && row.author_name === (user.full_name || user.email));
+if (!mine && user.role !== 'admin' && user.role !== 'manager') return json({ ok: false, error: 'Only the person who wrote this note, or a manager, can change it.' }, 403);
+const patch = {}; const changes = [];
+if (body.body != null) {
+const text = String(body.body || '').trim();
+if (!text) return json({ ok: false, error: 'Note cannot be empty.' }, 400);
+if (text !== row.body) { patch.body = text.slice(0, 4000); changes.push('text'); }
+}
+if (body.occurredAt != null) {
+const when = noteOccurredAt(body.occurredAt, row.occurred_at);
+if (when.error) return json({ ok: false, error: when.error }, 400);
+const oldDay = String(row.occurred_at || '').slice(0, 10), newDay = when.iso.slice(0, 10);
+if (oldDay !== newDay) { patch.occurred_at = when.iso; changes.push('date ' + oldDay + ' -> ' + newDay); }
+}
+if (!changes.length) return json({ ok: true, note: noteToJson(row), unchanged: true });
+patch.edited_at = new Date().toISOString();
+patch.edited_by = user.full_name || user.email;
+const updated = await pgUpdate(env, 'account_notes', 'id=' + pgEq(row.id), patch);
+const out = (updated && updated[0]) || Object.assign({}, row, patch);
+try { await logUserActivity(env, user, account, 'note', 'Edited a note (' + changes.join(', ') + ')' + (mine ? '' : ' written by ' + (row.author_name || 'a teammate'))); } catch (e) {}
+await touchAccount(env, account.id);
+return json({ ok: true, note: noteToJson(out) });
+}
+// GET /api/accounts/timeline?name=&office= - everything that happened on one
+// customer, across all of their invoices the person can see: notes (invoice
+// and account level), emails sent, payments and credits, escalations, demand
+// letters, liens, status changes. Newest first, each tagged with its invoice.
+async function handleAccountTimeline(request, env, url) {
+const user = await getSessionUser(request, env);
+if (!user) return json({ ok: false }, 401);
+const name = String(url.searchParams.get('name') || '').trim();
+const office = String(url.searchParams.get('office') || '').trim();
+if (!name) return json({ ok: false, error: 'Customer name is required' }, 400);
+let q = 'tenant_id=' + pgEq(user.tenant_id) + '&customer_name=' + pgEq(name) + '&select=id,invoice_number,amount,paid_amount,credit_amount,status,invoiced_at,paid_at,office,department,external_id,demand_letter_sent_at,noil_sent_at,notified_at,notified_name,lien_filed,bad_debt,bad_debt_at,do_not_contact,do_not_contact_at,do_not_contact_by,wa_signed_at,cos_signed_at,last_day_on_site&order=invoiced_at.desc.nullslast&limit=400';
+if (office) q += '&office=' + pgEq(office);
+q += accountScopeQuery(user);
+const accts = (await pgSelect(env, 'accounts', q)) || [];
+if (!accts.length) return json({ ok: true, name: name, office: office, invoices: [], events: [], anchorId: null });
+const ids = accts.map(function (a) { return a.id; });
+const idList = '&account_id=in.(' + ids.join(',') + ')&tenant_id=' + pgEq(user.tenant_id);
+const safe = function (p) { return p.catch(function () { return []; }); };
+const byId = {}; accts.forEach(function (a) { byId[String(a.id)] = a; });
+const invLabel = function (id) { const a = byId[String(id)]; return a ? (a.invoice_number || ('INV-' + (10000 + a.id))) : null; };
+const results = await Promise.all([
+safe(pgSelectAll(env, 'account_notes', 'select=*' + idList + '&order=occurred_at.desc.nullslast')),
+safe(pgSelectAll(env, 'invoice_comms', 'select=id,account_id,kind,recipient_role,recipient_email,subject,status,sent_at,cadence_day' + idList + '&order=sent_at.desc.nullslast')),
+safe(pgSelectAll(env, 'invoice_payments', 'select=id,account_id,amount,method,deposited_on,payer_name,reference,kind,created_at' + idList + '&order=deposited_on.desc.nullslast'))
+]);
+const notes = results[0], comms = results[1], payments = results[2];
+const commsJson = comms.map(function (c) { return Object.assign(commsToJson(c, true), { accountId: c.account_id }); });
+try { await commsAttachSenders(env, user.tenant_id, commsJson); } catch (e) {}
+const senderById = {}; commsJson.forEach(function (c) { if (c.sentBy) senderById[String(c.id)] = c.sentBy; });
+const events = [];
+const push = function (at, type, title, detail, accountId, extra) { if (!at) return; events.push(Object.assign({ at: at, type: type, title: title, detail: detail || null, accountId: accountId || null, invoice: invLabel(accountId) }, extra || {})); };
+const money = function (n) { return '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2 }); };
+const histToday = todayCentral();
+accts.forEach(function (a) {
+push(a.invoiced_at, 'invoice', 'Invoice ' + (a.invoice_number || ('INV-' + (10000 + a.id))) + ' created for ' + money(a.amount), null, a.id);
+if (a.status === 'paid') push(a.paid_at, 'payment', 'Paid in full', null, a.id);
+push(a.demand_letter_sent_at, 'demand', 'Demand letter sent', null, a.id);
+push(a.noil_sent_at, 'noil', 'Notice of Intent to Lien sent', null, a.id);
+push(a.notified_at, 'escalation', 'Escalated' + (a.notified_name ? (' - ' + a.notified_name + ' notified') : ''), null, a.id);
+if (a.bad_debt) push(a.bad_debt_at, 'escalation', 'Written off as bad debt', null, a.id);
+if (a.do_not_contact) push(a.do_not_contact_at, 'escalation', dncLabelFor(user), a.do_not_contact_by ? ('flagged by ' + a.do_not_contact_by) : null, a.id);
+push(a.wa_signed_at, 'document', 'Work Authorization signed', null, a.id);
+push(a.cos_signed_at, 'document', 'Certificate of Satisfaction signed', null, a.id);
+});
+notes.forEach(function (n) {
+push(n.occurred_at, 'note', n.body, n.author_name ? ('by ' + n.author_name) : null, n.account_id, { note: noteToJson(n), scope: n.scope || 'invoice' });
+});
+comms.forEach(function (c) {
+const who = [c.recipient_role, c.recipient_email].filter(Boolean).join(' - ');
+const st = String(c.status || ''); const by = senderById[String(c.id)];
+const label = commsKindLabel(c.kind);
+push(c.sent_at, label === 'NOIL' ? 'noil' : (label === 'Demand letter' ? 'demand' : 'email'), label + (st === 'sent' ? ' sent' : (st ? (' - ' + st.replace(/_/g, ' ')) : '')) + (c.cadence_day ? (' (Day ' + c.cadence_day + ')') : '') + (by ? (' by ' + by) : ''), [who, c.subject].filter(Boolean).join(' | '), c.account_id);
+});
+payments.forEach(function (p) {
+const day = p.deposited_on ? String(p.deposited_on).slice(0, 10) : null;
+const title = p.kind === 'credit' ? ((/bad debt/i.test(String(p.method || '')) ? 'Written off as bad debt: ' : 'Credit memo applied: ') + money(p.amount))
+: (day && day > histToday ? ('Payment post-dated ' + day + ': ' + money(p.amount)) : ('Payment received: ' + money(p.amount)));
+push(p.deposited_on ? (p.deposited_on + 'T18:00:00Z') : p.created_at, 'payment', title, [p.method, p.reference ? ('ref ' + p.reference) : null, p.payer_name].filter(Boolean).join(' - '), p.account_id);
+});
+events.sort(function (a, b) { return String(b.at).localeCompare(String(a.at)); });
+// Account-level notes anchor to the newest open invoice, else the newest.
+const anchor = accts.find(function (a) { return a.status !== 'paid'; }) || accts[0];
+return json({ ok: true, name: name, office: office, anchorId: anchor ? anchor.id : null,
+invoices: accts.map(function (a) { return { id: a.id, number: a.invoice_number || ('INV-' + (10000 + a.id)), amount: Number(a.amount || 0), status: a.status, invoicedAt: a.invoiced_at }; }),
+events: events, canEditOthers: user.role === 'admin' || user.role === 'manager', me: { id: user.id || null, name: user.full_name || user.email } });
 }
 
 // Called by the integration sync for each account in the payload.
@@ -8470,17 +8591,27 @@ const account = await accountForUser(env, user, body.accountId);
 if (!account) return json({ ok: false, error: 'Account not found' }, 404);
 const text = String(body.body || '').trim();
 if (!text) return json({ ok: false, error: 'Note cannot be empty.' }, 400);
+// The person can date the note (a visit logged a day late, a call from last
+// week); a plain day lands at noon Central, never in the future.
+const when = noteOccurredAt(body.occurredAt, new Date().toISOString());
+if (when.error) return json({ ok: false, error: when.error }, 400);
+// scope 'customer': an account-level note, anchored to one of the
+// customer's invoices so permissions and the activity feed still work, but
+// shown as belonging to the whole account.
+const scope = body.scope === 'customer' ? 'customer' : 'invoice';
 const row = await pgInsert(env, 'account_notes', {
 tenant_id: user.tenant_id, account_id: account.id,
 body: text.slice(0, 4000),
 author_name: user.full_name || user.email,
+author_user_id: user.id || null,
 source: 'dashboard',
-occurred_at: new Date().toISOString()
+scope: scope,
+occurred_at: when.iso
 });
 await enqueueOutbox(env, user.tenant_id, account.id, 'note', row && row.id, {
 body: text.slice(0, 4000),
 author: user.full_name || user.email,
-occurredAt: new Date().toISOString(),
+occurredAt: when.iso,
 externalAccountId: account.external_id || null
 });
 // The dashboard tags each note with what kind of action it records
@@ -14065,6 +14196,8 @@ if (url.pathname === '/api/accounts/customer-note' && request.method === 'POST')
 if (url.pathname === '/api/accounts/notes' && request.method === 'GET') {
 return handleAccountNotesList(request, env);
 }
+if (url.pathname === '/api/accounts/timeline' && request.method === 'GET') { return handleAccountTimeline(request, env, url); }
+{ const mNote = /^\/api\/accounts\/notes\/(\d+)$/.exec(url.pathname); if (mNote && (request.method === 'PATCH' || request.method === 'POST')) { return handleAccountNoteEdit(request, env, mNote[1]); } }
 if (url.pathname === '/api/accounts/notes' && request.method === 'POST') {
 return handleAccountNoteCreate(request, env);
 }
