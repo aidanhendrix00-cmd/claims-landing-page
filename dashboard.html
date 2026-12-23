@@ -2111,6 +2111,7 @@
   .tl-item .tl-note{white-space:pre-wrap;color:var(--ink);font-size:12.5px;margin-top:2px;}
   .tl-item .tl-edit{font-size:11px;color:var(--slate);text-decoration:underline;cursor:pointer;margin-left:8px;background:none;border:0;padding:0;font-family:inherit;}
   .tl-item .tl-edited{font-size:10.5px;color:var(--slate-soft);margin-left:6px;}
+  #overlay-timeline .drawer-head h3#tl-title{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:12px;}
   .acct-kpi.timeline{cursor:pointer;} .acct-kpi.timeline:hover{border-color:var(--ink);}
   .acct-kpi.timeline .v{font-size:15px;}
   .tlc{background:#FAF8F2;border:1px solid var(--line);border-radius:9px;padding:10px 12px;margin:0 0 12px;}
@@ -2130,7 +2131,7 @@
   .tl-item .tl-when{font-family:var(--font-mono);font-size:10.5px;color:var(--slate-soft);}
   .tl-item .tl-title{font-weight:600;color:var(--ink);}
   .tl-item .tl-detail{color:var(--slate);font-size:12px;margin-top:2px;}
-  .tl-badge{display:inline-block;font-family:var(--font-mono);font-size:9.5px;padding:1px 6px;border-radius:4px;margin-left:6px;background:#EEE9DC;color:#5B5343;vertical-align:middle;}
+  .tl-badge{display:inline-block;font-family:var(--font-mono);font-size:9.5px;padding:1px 6px;border-radius:4px;margin-left:6px;background:#FFFBEA;border:1px solid #EBDDA3;color:#6B5A2E;vertical-align:middle;}
   .hist-table{width:100%;border-collapse:collapse;font-size:12.5px;}
   .hist-table th{text-align:left;padding:6px 8px;border-bottom:2px solid var(--line);font-family:var(--font-mono);font-size:10px;text-transform:uppercase;letter-spacing:0.05em;color:var(--slate-soft);}
   .hist-table td{padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top;}
@@ -8898,6 +8899,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
   async function openAccountTimeline(name, office){
     TL = { name: String(name || ''), office: String(office || ''), data: null, filter: 'all', editing: null };
     document.getElementById('tl-title').textContent = 'Account Timeline \u2014 ' + TL.name;
+    document.getElementById('tl-title').title = TL.name;
     document.getElementById('tl-sub').textContent = TL.office ? (fileLabel(TL.office) || TL.office) : '';
     document.getElementById('tl-list').innerHTML = '<div class="hist-empty">Loading\u2026</div>';
     document.getElementById('tl-filters').innerHTML = '';
