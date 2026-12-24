@@ -1882,7 +1882,10 @@
     <div class="drawer-section" id="detail-tracker" style="display:none;margin-top:0;padding-top:0;border-top:none;">
       <h4>Collections Tracker</h4>
       <div class="hist-grid" id="detail-tracker-facts"></div>
-      <div class="form-row" style="margin-top:10px;"><label>Statement email &amp; point of contact <span style="font-weight:400;color:var(--slate);">(one real person for the second follow-up onward; pulled from QuickBooks, edit freely)</span></label><textarea id="detail-contact-info" rows="2" placeholder="Name, email, phone, role…" onchange="setPointOfContact(currentDetailId, this.value)"></textarea></div>
+      <div class="form-row" style="margin-top:10px;"><label>Invoice email &amp; first follow-up <span style="font-weight:400;color:var(--slate);">(generic outreach contact, usually the AP inbox; the invoice and its first follow-up go here)</span></label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;"><input type="text" id="detail-contact-name" placeholder="Contact name" style="flex:1;min-width:160px;" onchange="setGenericContact(currentDetailId)"><input type="email" id="detail-contact-email" placeholder="Email address" style="flex:1.4;min-width:220px;" onchange="setGenericContact(currentDetailId)"></div>
+        <div class="hint" id="detail-contact-hint">Changing this changes where the invoice and the first follow-up are sent, for every invoice on this account.</div></div>
+      <div class="form-row" style="margin-top:10px;"><label>Statement email &amp; point of contact <span style="font-weight:400;color:var(--slate);">(one real person; the second follow-up onward - the account statements - go here)</span></label><textarea id="detail-contact-info" rows="2" placeholder="Name, email, phone, role…" onchange="setPointOfContact(currentDetailId, this.value)"></textarea></div>
       <div class="form-row"><label>Response summary <span style="font-weight:400;color:var(--slate);">(AI summary of the reply received)</span></label><textarea id="detail-response-summary" rows="2" placeholder="No reply logged yet" readonly style="background:var(--paper);"></textarea><button class="btn-small" style="margin-top:6px;" onclick="openReplyBox(currentDetailId)">Log a reply&hellip;</button></div>
     </div>
 
@@ -7375,6 +7378,24 @@ Write ONE short sentence (under 25 words) summarizing what this contact would pl
     showToast(next ? ('Statement email & point of contact saved on ' + targets.length + ' invoice' + (targets.length === 1 ? '' : 's') + (m ? '; follow-ups after the first go to ' + m[0] + '.' : '. Add an email to it so follow-ups go there.')) : 'Point of contact cleared for this account.');
     saveState(); renderNavCounts(); renderQueue();
   }
+  // The generic outreach contact (invoice email + first follow-up) for the
+  // whole account, edited from the Manage drawer; same save as the Account
+  // History tile.
+  async function setGenericContact(id){
+    const inv = findInv(id); if(!inv) return;
+    const nameEl = document.getElementById('detail-contact-name'), emEl = document.getElementById('detail-contact-email');
+    const name = nameEl ? String(nameEl.value || '').trim() : (inv.contact || '');
+    const email = emEl ? String(emEl.value || '').trim() : '';
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { showToast('Enter a valid email address.'); return; }
+    if ((name || '') === (inv.contact || '') && (email || '') === (inv.contactEmail || '')) return;
+    const targets = cadenceTargets(inv, 'account');
+    const ok = await bulkAccountSettings(targets, { contact: name || null, contactEmail: email || null });
+    if (!ok) return;
+    addActivity(inv, 'Generic outreach contact updated to ' + (name || '\u2014') + (email ? ' (' + email + ')' : '') + ' for the whole account (' + targets.length + ' invoice' + (targets.length === 1 ? '' : 's') + ').', 'manual', 'update');
+    showToast('Invoice email saved on ' + targets.length + ' invoice' + (targets.length === 1 ? '' : 's') + (email ? '; the invoice and first follow-up now go to ' + email + '.' : '.'));
+    const toEl = document.getElementById('draft-to'); if (toEl) toEl.dataset.invId = '';
+    saveState(); renderNavCounts(); renderQueue();
+  }
   async function setStatementEmail(id, value){
     const inv = findInv(id); if(!inv) return;
     const v = String(value || '').trim();
@@ -8788,6 +8809,8 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
           kv('Notes', '<textarea class="inline-edit" placeholder="Notes\u2026" onchange="setTrackerText(' + JSON.stringify(inv.id) + ', \'note\', this.value); renderDetailTracker()">' + hEsc(inv.note || '') + '</textarea>', false) +
           kv('Note time', noteStamp(inv) ? noteStampHTML(inv) : 'No note on file', !noteStamp(inv));
         if (invArg) {
+          const cn = document.getElementById('detail-contact-name'), ce = document.getElementById('detail-contact-email');
+          if (cn) cn.value = inv.contact || ''; if (ce) ce.value = inv.contactEmail || '';
           document.getElementById('detail-contact-info').value = inv.contactInfo || '';
           document.getElementById('detail-response-summary').value = inv.responseSummary || '';
         }
@@ -9603,7 +9626,7 @@ ${inv.notifiedName ? `<span class="badge" style="background:#DFEEE9;color:#1F534
       // mailbox; later follow-ups go to the one real person who handles it.
       tile(TENANT_DEPTS_CUSTOM ? 'Generic outreach contact (1st)' : 'Contact', hEsc(a.contact || '—') + (a.contactEmail ? ('<div style="font-weight:400;font-size:12px;">' + hEsc(a.contactEmail) + '</div>') : '') + (TENANT_DEPTS_CUSTOM ? '<div style="font-weight:400;font-size:11px;color:var(--slate-soft);margin-top:2px;">Invoice email &amp; first follow-up</div>' : ''), '', 'contact') +
       (TENANT_DEPTS_CUSTOM ? (
-        tile('Statement email & point of contact', (a.contactInfo ? hEsc(a.contactInfo).replace(/\n/g, '<br>') : 'Not on file') + '<div style="font-weight:400;font-size:11px;color:var(--slate-soft);margin-top:2px;">One real person &middot; second follow-up onward' + (a.statementEmail ? ' &middot; follow-ups go to ' + hEsc(a.statementEmail) : ' &middot; add an email so follow-ups go there') + '</div>', a.contactInfo ? hEsc(a.contactInfo).replace(/\n/g, '<br>') : 'Not on file', a.contactInfo ? '' : 'muted', 'contactInfo') +
+        tile('Statement email & point of contact', (a.contactInfo ? hEsc(a.contactInfo).replace(/\n/g, '<br>') : 'Not on file') + '<div style="font-weight:400;font-size:11px;color:var(--slate-soft);margin-top:2px;">One real person &middot; second follow-up onward' + (a.statementEmail ? ' &middot; follow-ups go to ' + hEsc(a.statementEmail) : ' &middot; add an email so follow-ups go there') + '</div>', a.contactInfo ? '' : 'muted', 'contactInfo') +
         tile('Last follow-up', a.lastFollowUpAt ? (hDate(a.lastFollowUpAt) + fromAccountsBadge(a) + (a.lastFollowUpBy ? ('<div style="font-weight:400;font-size:12px;">by ' + hEsc(fromAccountsName(a.lastFollowUpBy)) + '</div>') : '')) : 'None yet', a.lastFollowUpAt ? '' : 'muted', 'lastFollowUpAt') +
         tile('Payment type', hEsc(PAYMENT_TYPE_LABELS[a.paymentType] || PAYMENT_METHOD_LABELS[a.paymentType] || a.paymentType || '—'), a.paymentType ? '' : 'muted', 'paymentType') +
         tile('Notes', a.note ? hEsc(a.note).replace(/\n/g, '<br>') : 'None', a.note ? '' : 'muted', 'note') +
