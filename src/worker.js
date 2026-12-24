@@ -4682,11 +4682,24 @@ wa_signed_at: rawWaSignedAt !== null ? rawWaSignedAt : existing.wa_signed_at
 if (rowDiffers(existing, updateFields)) await pgUpdate(env, 'accounts', 'id=' + pgEq(existing.id), updateFields);
 acctId = existing.id;
 } else {
-// A new invoice for a customer whose contact a person has set inherits that
-// contact, so the customer list stays whole as invoices arrive.
+// A new invoice for a customer whose contacts a person has set inherits
+// them - the generic outreach contact, the point of contact and the
+// statement email - so an edit made once holds for every invoice that
+// arrives later. Matched on the customer or its top-level QuickBooks parent
+// (a new sub-customer under the same property still inherits), same
+// accounting file first.
 try {
-const sib = await pgSelectOne(env, 'accounts', 'tenant_id=' + pgEq(integration.tenant_id) + '&customer_name=' + pgEq(commonFields.customer_name) + '&contact_locked=is.true&select=contact,contact_email,contact_info&order=updated_at.desc');
-if (sib) { commonFields.contact = sib.contact || null; commonFields.contact_email = sib.contact_email || null; if (sib.contact_info) commonFields.contact_info = sib.contact_info; commonFields.contact_locked = true; }
+const names = []; [commonFields.customer_name, commonFields.qbo_parent].forEach(function (n) { n = String(n || '').trim(); if (n && names.indexOf(n) < 0) names.push(n); });
+if (names.length) {
+const inList = 'in.(' + names.map(function (n) { return '"' + n.replace(/"/g, '') + '"'; }).join(',') + ')';
+const sibs = await pgSelect(env, 'accounts', 'tenant_id=' + pgEq(integration.tenant_id) + '&or=' + encodeURIComponent('(contact_locked.is.true,statement_email.not.is.null)') + '&or=' + encodeURIComponent('(customer_name.' + inList + ',qbo_parent.' + inList + ')') + '&select=integration_id,contact,contact_email,contact_info,statement_email,contact_locked,updated_at&order=updated_at.desc&limit=25') || [];
+const sib = sibs.find(function (r) { return String(r.integration_id) === String(integration.id); }) || sibs[0];
+if (sib) {
+if (sib.contact_locked) { commonFields.contact = sib.contact || null; commonFields.contact_email = sib.contact_email || null; commonFields.contact_locked = true; }
+if (sib.contact_info) commonFields.contact_info = sib.contact_info;
+if (sib.statement_email) commonFields.statement_email = sib.statement_email;
+}
+}
 } catch (e) {}
 const inserted = await pgInsert(env, 'accounts', Object.assign({
 tenant_id: integration.tenant_id, integration_id: integration.id, external_id: String(raw.externalId)
@@ -5690,7 +5703,7 @@ qbo[k].total = round2(qbo[k].total + it.open);
 if (/^invoice$/i.test(it.type) && it.num) qboInvAdd(qboInv, qboNumKey(it.num), it.num, it.full, it.open, it.date);
 }
 const accts = await pgSelectAll(env, 'accounts', 'tenant_id=' + pgEq(conn.tenant_id) + '&integration_id=' + pgEq(conn.id) + '&status=neq.paid&select=customer_name,qbo_parent,invoice_number,amount,paid_amount,credit_amount,invoiced_at');
-const credits = await pgSelectAll(env, 'unapplied_credits', 'tenant_id=' + pgEq(conn.tenant_id) + '&integration_id=' + pgEq(conn.id) + '&select=customer_name,parent_name,kind,amount');
+const credits = await pgSelectAll(env, 'unapplied_credits', 'tenant_id=' + pgEq(conn.tenant_id) + '&integration_id=' + pgEq(conn.id) + '&select=customer_name,parent_name,kind,amount,txn_date');
 const claims = {}; const claimsInv = {};
 const topFor = function (name, parent) { return qboTopOf(parent || parentOfChild[qboKey(name)], name); };
 for (const a of (accts || [])) {
@@ -5702,10 +5715,17 @@ if (!claims[k]) claims[k] = { name: top, total: 0 };
 claims[k].total = round2(claims[k].total + bal);
 if (a.invoice_number) qboInvAdd(claimsInv, qboNumKey(a.invoice_number), a.invoice_number, a.customer_name, bal, day);
 }
+// A credit dated after the aging date (a payment entered today for tomorrow,
+// not yet applied to an invoice) is in clAIms already but not on the aging
+// as of today. Keep it in the clAIms total so the dashboard figure stands,
+// but remember it per customer so the tie-out can say why the two differ.
+const postDatedCredit = {};
 for (const c of (credits || [])) {
 const top = topFor(c.customer_name, c.parent_name); const k = qboKey(top);
 if (!claims[k]) claims[k] = { name: top, total: 0 };
 claims[k].total = round2(claims[k].total - Number(c.amount || 0));
+const cd = String(c.txn_date || '').slice(0, 10);
+if (cd && cd > asOf) { postDatedCredit[k] = postDatedCredit[k] || { amount: 0, on: cd }; postDatedCredit[k].amount = round2(postDatedCredit[k].amount + Number(c.amount || 0)); if (cd > postDatedCredit[k].on) postDatedCredit[k].on = cd; }
 }
 const keys = {}; Object.keys(qbo).forEach(function (k) { keys[k] = 1; }); Object.keys(claims).forEach(function (k) { keys[k] = 1; });
 const mismatches = []; let matched = 0, customerCount = 0, qboTotal = 0, claimsTotal = 0;
@@ -5745,7 +5765,9 @@ mismatches.forEach(function (m) { const d = postDatedCustomers[qboKey(m.customer
 }
 }
 } catch (e) {}
-const tieout = { at: now, asOf: asOf, iesTotal: qboTotal, claimsTotal: claimsTotal, customers: customerCount, matched: matched, mismatchCount: mismatches.length, postDatedCount: missingInClaims.filter(function (x) { return x.postDated; }).length,
+mismatches.forEach(function (m) { if (m.postDated) return; const pc = postDatedCredit[qboKey(m.customer)]; if (pc && Math.abs(m.diff + pc.amount) < 0.01) { m.postDated = true; m.paidOn = pc.on; } });
+const postDatedTotal = round2(mismatches.reduce(function (s, m) { return s + (m.postDated ? Number(m.diff) : 0); }, 0));
+const tieout = { at: now, asOf: asOf, iesTotal: qboTotal, claimsTotal: claimsTotal, postDatedTotal: postDatedTotal, customers: customerCount, matched: matched, mismatchCount: mismatches.length, postDatedCount: missingInClaims.filter(function (x) { return x.postDated; }).length,
 mismatches: mismatches.slice(0, QBO_AGING_LIST_MAX), otherItems: others.length, otherItemsTotal: round2(others.reduce(function (s, it) { return s + it.open; }, 0)),
 invoices: { missingInClaimsCount: missingInClaims.length, missingInClaims: missingInClaims.slice(0, QBO_AGING_LIST_MAX), missingInIesCount: missingInIes.length, missingInIes: missingInIes.slice(0, QBO_AGING_LIST_MAX), balanceDiffersCount: balanceDiffers.length, balanceDiffers: balanceDiffers.slice(0, QBO_AGING_LIST_MAX) } };
 await qboSaveConfig(env, conn, { agingAt: now, tieout: tieout });
@@ -13283,8 +13305,10 @@ const bits = [];
 if (st.broken) bits.push('<b style="color:#8A1C13;">' + (conn.status !== 'connected' ? 'DISCONNECTED' : 'NEEDS RECONNECT') + '</b> since ' + escapeHtml(when(st.since)));
 if (st.stalled) bits.push('credit / aging reads stalled (last aging ' + escapeHtml(when(cfg.agingAt)) + ', credits ' + escapeHtml(when(cfg.unappliedAt)) + ')');
 if (st.tieout) {
-const t = st.tieout; const diff = Math.round((Number(t.claimsTotal) - Number(t.iesTotal)) * 100) / 100;
-bits.push('tie-out ' + escapeHtml(t.asOf) + ': IES ' + m2(t.iesTotal) + ' vs clAIms ' + m2(t.claimsTotal) + (Math.abs(diff) > 0.005 ? ' (' + (diff > 0 ? '+' : '-') + m2(Math.abs(diff)) + ')' : ' - ties'));
+const t = st.tieout; const gross = Math.round((Number(t.claimsTotal) - Number(t.iesTotal)) * 100) / 100;
+const pd = Math.round(((t.mismatches || []).reduce(function (s, m) { return s + (m.postDated ? Number(m.diff || 0) : 0); }, 0)) * 100) / 100;
+const diff = Math.round((gross - pd) * 100) / 100;
+bits.push('tie-out ' + escapeHtml(t.asOf) + ': IES ' + m2(t.iesTotal) + ' vs clAIms ' + m2(t.claimsTotal) + (Math.abs(pd) > 0.005 ? ' (' + m2(Math.abs(pd)) + ' of that is payments dated after ' + escapeHtml(t.asOf) + ')' : '') + (Math.abs(diff) > 0.005 ? ' - unexplained ' + (diff > 0 ? '+' : '-') + m2(Math.abs(diff)) : ' - ties net of post-dated payments'));
 st.realMismatches.slice(0, 8).forEach(function (x) { bits.push('&nbsp;&nbsp;' + escapeHtml(x.customer) + ': IES ' + m2(x.ies) + ' / clAIms ' + m2(x.claims)); });
 if (st.realMismatches.length > 8) bits.push('&nbsp;&nbsp;+ ' + (st.realMismatches.length - 8) + ' more customers');
 st.missing.slice(0, 5).forEach(function (x) { bits.push('&nbsp;&nbsp;Invoice ' + escapeHtml(x.num) + ' (' + escapeHtml(x.customer) + ') ' + m2(x.open) + ' open in IES, not in clAIms'); });
